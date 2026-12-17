@@ -112,60 +112,14 @@
   } catch (e) { /* localStorage unavailable (e.g. private mode) — default stays on */ }
 
   let audioCtx = null;
-  function getAudioCtx() {
-    try {
-      if (!audioCtx) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return null;
-        audioCtx = new Ctx();
-      }
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      return audioCtx;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function playTone(ctx, freq, startTime, duration, peakGain, type) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type || 'sine';
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0, startTime);
-    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(startTime);
-    osc.stop(startTime + duration + 0.05);
-  }
-
-  // A short ascending major arpeggio — the standard "you won this hand" chime.
-  function playWinSound() {
-    if (!soundEnabled) return;
-    const ctx = getAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => { // C5 E5 G5 C6
-      playTone(ctx, freq, now + i * 0.09, 0.35, 0.16);
-    });
-  }
-
-  // A bigger fanfare for a homerun — the same arpeggio plus an extra high note and a
-  // sparkly triangle-wave tail, so it's clearly a step up from a plain win.
-  function playHomerunSound() {
-    if (!soundEnabled) return;
-    const ctx = getAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    [523.25, 659.25, 783.99, 1046.5, 1318.51].forEach((freq, i) => { // C5 E5 G5 C6 E6
-      playTone(ctx, freq, now + i * 0.08, 0.4, 0.19);
-    });
-    playTone(ctx, 1567.98, now + 0.42, 0.55, 0.13, 'triangle'); // G6 sparkle on top
-  }
+  // All synthesis lives in public/sound.js, behind one bus with a limiter and a small
+  // room, so cues that land together duck instead of clipping. This file only decides
+  // WHEN something should be heard.
+  const Snd = () => (soundEnabled && window.Sound) ? window.Sound : null;
 
   function setSoundEnabled(on) {
     soundEnabled = on;
+    if (window.Sound) window.Sound.setEnabled(on);
     try { localStorage.setItem(SOUND_PREF_KEY, String(on)); } catch (e) { /* ignore */ }
     const btn = el('btnSoundToggle');
     if (btn) {
@@ -306,8 +260,11 @@
   // ---------- lobby ----------
   function enterLobby() {
     el('roomCodeLabel').textContent = state.code;
-    show('roomBadge');
     el('lobbyCode').textContent = state.code;
+    // The lobby's whole job is "here is the code, share it", and it says so in a heading
+    // the size of a title. The header chip repeating it six inches away is just noise, so
+    // it waits: it earns its place once play starts and that heading is gone.
+    hide('roomBadge');
     el('shareLink').value = `${location.origin}/?join=${state.code}`;
     ['landing', 'lobby'].forEach((s) => (s === 'lobby' ? show : hide)('screen-' + s));
     hide('screen-game'); hide('screen-results');
@@ -386,9 +343,13 @@
       const tags = document.createElement('span');
       tags.className = 'lobby-tags';
       if (p.isBot) {
+        // Just the marker. The name beside it already reads "GTO Bot" by default, and
+        // when a bot has been renamed this is the only thing that needs to say what it is.
         const bt = document.createElement('span');
         bt.className = 'tag bot-tag';
-        bt.textContent = '🤖 GTO BOT';
+        bt.textContent = '🤖';
+        bt.title = 'GTO bot';
+        bt.setAttribute('aria-label', 'GTO bot');
         tags.appendChild(bt);
       }
       if (p.id === room.hostId) {
@@ -458,6 +419,9 @@
   }
 
   function handleYourHand({ hand, assignment }) {
+    // Play has started, so the lobby heading is gone and the chip is now the only place
+    // the room code lives.
+    show('roomBadge');
     state.myHand = hand;
     state.locked = !!assignment;
     state.assignment = assignment ? deepCopy(assignment) : { one: [], two: [], four: [] };
@@ -517,6 +481,7 @@
         cardNode.addEventListener('click', (ev) => {
           if (ev.metaKey || ev.ctrlKey) {
             placeInFirstOpenSlot(state.assignment, c, cap);
+            { const S = Snd(); if (S) S.place(); }
             state.selectedCard = null;
             renderGame();
             return;
@@ -535,6 +500,7 @@
         if (!state.selectedCard) return;
         if (state.assignment[slot].length >= cap[slot]) return;
         state.assignment[slot].push(state.selectedCard);
+        { const S = Snd(); if (S) S.place(); }
         state.selectedCard = null;
         renderGame();
       };
@@ -579,6 +545,8 @@
       show('gameError');
       return;
     }
+    // committing the hand is the one decision you make, so it gets a small two-note close
+    { const S = Snd(); if (S) S.lock(); }
     hide('gameError');
     state.locked = true;
     renderGame();
@@ -696,6 +664,7 @@
     if (!msg) return;
     if (msg.to !== state.playerId) return;   // it is aimed at someone else's screen
     if (window.Tomato) window.Tomato.splat({ seed: msg.seed, fromName: msg.fromName });
+    const S = Snd(); if (S) S.splat();
     showTomatoToast('🍅 ' + msg.fromName + ' says hurry up');
   }
 
@@ -1220,6 +1189,7 @@
       // A player turns a hand over, not one card at a time — the whole group flips as one.
       group.querySelectorAll('.flip').forEach((f) => f.classList.add('is-up'));
     });
+    const S = Snd(); if (S) S.flip();
   }
 
   // Step 2: the group is settled. The loser's cards turn back over and dim; on a chop both
@@ -1263,6 +1233,8 @@
     // One number, not a scoreline: what this duel is worth to you so far. "7 – 2" makes
     // you do the subtraction; the thing you actually care about is the +5.
     running.net += info.net;
+    const S = Snd(); if (S) S.settle(info.net);
+
     const scoreEl = el('duelScore-' + duel.oppId);
     if (scoreEl) {
       scoreEl.textContent = fmtSigned(running.net);
@@ -1278,6 +1250,16 @@
     if (!box) return;
     box.innerHTML = '';
     box.classList.remove('hidden');
+
+    // One cue per duel, shaped by the result and sized by the margin — rather than a win
+    // chime per flourish, which fired two or three times a hand and stopped meaning much.
+    if (!opts.silent) {
+      const S = Snd();
+      if (S) {
+        if (duel.homerun && duel.winner === me) S.homerun();
+        else S.duel(duel.net, DUEL_MATCH_TOTAL);
+      }
+    }
 
     const verdict = document.createElement('span');
     verdict.className = 'duel-verdict ' + (duel.net > 0 ? 'pos' : duel.net < 0 ? 'neg' : 'even');
@@ -1298,8 +1280,6 @@
       if (!opts.silent) {
         const panel = el('duel-' + duel.oppId);
         if (panel) panel.classList.add('flourish', 'flourish-' + duel.effect.tier);
-        if (duel.effect.tier === 'homerun' && mine) playHomerunSound();
-        else if (mine) playWinSound();
       }
     }
   }
@@ -1337,7 +1317,7 @@
         delay: bi === 0 ? 650 : 450,
         run: () => { el('revealStatus').textContent = 'Running ' + BOARD_LABEL[bi] + '…'; }
       });
-      r.boards[bi].forEach((c) => {
+      r.boards[bi].forEach((c, ci) => {
         queue.push({
           delay: 340,
           run: () => {
@@ -1347,6 +1327,9 @@
               node.classList.add('card-reveal');
               box.appendChild(node);
             }
+            // the runout gains a little pitch as it completes, so ten cards landing in a
+            // row read as one deal building rather than ten identical clicks
+            const S = Snd(); if (S) S.deal((bi * 5 + ci) / 9);
           }
         });
       });
@@ -1585,7 +1568,7 @@
       head.querySelector('.pname').after(tag);
     });
 
-    if (r.homeruns.some((h) => h.winner === state.playerId)) playHomerunSound();
+    if (r.homeruns.some((h) => h.winner === state.playerId)) { const S = Snd(); if (S) S.homerun(); }
   }
 
   function finishReveal(r) {
@@ -1612,8 +1595,16 @@
     // A homerun already got its own bigger fanfare (via showHomerunBanner, timed to the
     // banner appearing) — don't also play the plain win chime on top of that for the same
     // hand. Otherwise, a positive net score this hand gets the regular "you won" cue.
+    // Sized by how big the hand was, so +1 and +22 are not the same noise, and a loss
+    // gets a short fall rather than silence — it should register, not scold.
     const wonHomerun = !!(r.homeruns && r.homeruns.some((h) => h.winner === state.playerId));
-    if (!wonHomerun && (r.pointsThisHand[state.playerId] || 0) > 0) playWinSound();
+    const mine = r.pointsThisHand[state.playerId] || 0;
+    const biggest = Math.max(1, ...r.players.map((p) => Math.abs(r.pointsThisHand[p.id] || 0)));
+    const S = Snd();
+    if (S && !wonHomerun) {
+      if (mine > 0) S.win(Math.abs(mine) / biggest);
+      else if (mine < 0) S.lose(Math.abs(mine) / biggest);
+    }
 
     const isHost = state.room && state.room.hostId === state.playerId;
     if (isHost) show('btnNextHand'); else hide('btnNextHand');
@@ -3029,13 +3020,9 @@
   // A short rising two-note blip — deliberately much shorter than the live game's win
   // chime, since in a drill you hear it many times a minute.
   function playCorrectSound() {
-    if (!soundEnabled) return;
-    const ctx = getAudioCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    playTone(ctx, 880, now, 0.1, 0.14); // A5
-    playTone(ctx, 1318.51, now + 0.075, 0.14, 0.13); // E6
+    const S = Snd(); if (S) S.correct();
   }
+
 
   function rapidActiveQuiz() {
     return rapid && (rapid.retry ? rapid.retry.quiz : rapid.current);

@@ -42,6 +42,7 @@ node tests/eval5i.test.js         # dependency-free: all 2,598,960 hands, both e
 node tests/bot.test.js            # dependency-free: GTO bot split quality
 node tests/bots_api.test.js       # dependency-free: bot seats over real HTTP + SSE
 node tests/tomato_api.test.js     # dependency-free: who may throw a tomato, at whom, how often
+node tests/sound.test.js          # renders every cue offline and measures it (Chromium)
 node tests/duel_reveal.test.js    # slow showdown: duel maths + flourish tiers (Chromium)
 node tests/ui_coherence.test.js   # design tokens, one segmented control, focus, affordances
 node tests/practice_ui.test.js    # drives the practice drills in real Chromium (needs playwright)
@@ -49,7 +50,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 279 assertions across the ten suites. The first five have no dependencies at all
+That's 315 assertions across the eleven suites. The first five have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -249,11 +250,60 @@ alpha. Worst frame for a single splat went **426 ms → 40 ms**.
 It respects `prefers-reduced-motion`: no screen shake, no flight, no squash — the splat just
 appears.
 
-### Win sounds
+### Sound
 
-Live games (not Practice Mode) play a short chime when you win a hand — a quick ascending arpeggio right as the final scoreboard locks in. A homerun gets its own bigger fanfare instead (extra note, sparklier tail), timed to the ⚾ banner instead of the end of the reveal, and doesn't also trigger the plain win chime on top of it. Losing a hand or pushing stays silent — no "you lost" sound.
+Everything is synthesised at play time in `public/sound.js` — no audio files, nothing to
+host. The game had three cues (a win chime, a homerun fanfare, a drill ding), each a bare
+sine oscillator wired straight to the speakers. It has eleven now, and more importantly
+they share a **bus**: one gain, one soft limiter and a small generated room, so cues that
+land together duck instead of crackling and a dozen different sounds feel like they happen
+in the same place.
 
-The sounds are synthesized in-browser with the Web Audio API (a couple of short oscillator tones per cue) rather than shipped as audio files, so there's nothing extra to host. The 🔊 button in the top-right of the header mutes/unmutes and remembers your preference (via `localStorage`) across visits. First-load autoplay restrictions mean the very first cue of a session needs at least one prior click/tap on the page to be audible — by the time you've clicked through creating or joining a room and locking a hand, that's already satisfied.
+Each voice is two detuned layers through a low-pass that closes as the note decays — the
+top end dying first is what makes a sound read as *struck* rather than switched on. A lone
+sine reads as a test tone.
+
+What you hear, and when:
+
+| | cue |
+|---|---|
+| arranging | a soft tick per card placed, a two-note close when you lock |
+| the runout | a card landing per board card, pitch creeping up so ten in a row read as one deal building |
+| the showdown | paper as each hand turns over; a thud as each group settles, lifting if you took it and falling if you didn't |
+| a duel ends | one cue, shaped by who won and sized by the margin |
+| the hand ends | a win scaled by how big it was, a short fall if you lost, the fanfare for a homerun |
+| a tomato | a wet impact |
+
+That is about 33 cues across a 35-second showdown — roughly one a second, which is a card
+game rather than a slot machine.
+
+### How it was tuned
+
+I can't hear it from here, so each cue is rendered through the real bus in an
+`OfflineAudioContext` and *measured* — peak, loudness, length, and brightness via zero
+crossings. `tests/sound.test.js` keeps those measurements as assertions. Five passes:
+
+| pass | what the numbers said |
+|---|---|
+| 1 | an 80× spread between the quietest and loudest cue; `place` came out at peak 0.004 over 0ms — literally silent |
+| 2 | the card tick's brightness was 460Hz, because its low layer was drowning the tick that makes it a tick |
+| 3 | noise through a band-pass sheds ~6× its gain, so every noise-based cue was still 8× under the outcome cues |
+| 4 | `flip` and `place` were pure hiss at ~5kHz: a wide band-pass passes the whole top end, where a closing low-pass gives paper |
+| 5 | the scenery was louder than the result — dealing a card beat a group settling, so the two were swapped |
+
+The result is a ladder where loudness tracks meaning — the sounds you hear thirty times a
+hand sit under the ones you hear once:
+
+```
+place 0.032 < flip 0.044 < deal 0.072 < settle 0.101 < duel 0.138
+      < splat 0.157 < win 0.274 < homerun 0.332
+```
+
+The worst pile-up the game can actually produce — a ten-card runout, three groups settling,
+a duel verdict, a homerun and a tomato all at once — peaks at **0.436 with zero clipped
+samples**. The test asserts that, asserts the ladder stays in order, asserts a card tick is
+bright and a thud is not, and asserts that muting produces real silence rather than a
+quieter sound.
 
 ### Sorting your cards
 
@@ -683,6 +733,25 @@ the overflow and puts the top out of reach, whereas auto margins simply stop app
 test checks both halves of that — a short screen centred, and a tall one still starting on
 screen.
 
+### Saying things once
+
+Three places the interface repeated itself, each fixed by removing rather than rearranging:
+
+**An opponent's hole cards** took 199px of a 387px results box, because the three hand
+groups stacked in a narrow column. That is most of why the main column sat in 600px of
+nothing. On the side they are one row now, with the captions dropped — a run of one, two
+and four cards needs no label to say which is which. The two columns end within ~150px of
+each other, down from 604.
+
+**The room code** appeared twice in the lobby: as a title-sized heading and again in the
+header chip six inches away. The chip now waits until play starts, when the heading is gone
+and it is the only thing carrying the code.
+
+**A bot seat** said it three ways at once — the name "GTO Bot", a 🤖, and a "GTO BOT" pill.
+The marker exists for a *renamed* bot, so it only has to mark the seat, not label it again;
+and since it sits beside a real ✕ button it has no chip behind it, so it doesn't read as one
+either.
+
 ### Captions
 
 Small uppercase labels had accumulated independently all over the app — "REVEAL:", "EV
@@ -797,6 +866,7 @@ lib/game.js              Dealing, assignment validation, scoring across all play
 lib/bot.js               GTO bot seats: solves its own 1/2/4 split each hand, chunked
 public/index.html        App shell (landing / lobby / arranging / results / practice screens)
 public/style.css         Styling
+public/sound.js          Every cue, synthesised at play time through one bus
 public/tomato.js         The tomato: a modelled fruit and a generated splat, on one canvas
 public/client.js         Client logic: fetch() for actions, EventSource for live updates,
                          plus Practice Mode's client-side EV engine
@@ -805,6 +875,7 @@ tests/poker.test.js      Dependency-free sanity tests (run with `node tests/poke
 tests/bot.test.js        Dependency-free bot split-quality tests
 tests/bots_api.test.js   Dependency-free bot-seat tests over real HTTP + SSE
 tests/tomato_api.test.js Tomato gating over real HTTP + SSE (dependency-free)
+tests/sound.test.js      Every cue rendered offline and measured (real Chromium)
 tests/eval5i.test.js     Exhaustive proof that eval5i matches evaluate5 over all 2,598,960
                          five-card hands (dependency-free, ~20s)
 tests/duel_reveal.test.js    Slow showdown reveal: duel/scoreboard reconciliation (Chromium)

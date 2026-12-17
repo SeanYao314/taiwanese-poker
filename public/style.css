@@ -1053,7 +1053,17 @@ select:focus { border-color: var(--felt); }
 /* ---------- GTO bot seats ---------- */
 .player-list li.is-bot { background: #f3f7fb; }
 .lobby-tags { display: flex; align-items: center; gap: 6px; }
-.tag.bot-tag { background: #dce9f7; color: #22447d; }
+/* The row already says "GTO Bot" in the name. This is here for a RENAMED bot, so it only
+   has to mark the seat, not label it again — and it sits beside a real ✕ button, so it
+   must not look like one. No chip, no fill: just the marker. */
+.tag.bot-tag {
+  background: none;
+  color: inherit;
+  padding: 0 2px;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: .72;
+}
 .bot-name-input {
   flex: 1;
   min-width: 0;
@@ -1228,7 +1238,7 @@ select:focus { border-color: var(--felt); }
 /* ---------- results: your hand in front, the table alongside ---------- */
 #resultsPlayers.focus-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -1247,7 +1257,22 @@ select:focus { border-color: var(--felt); }
   padding: 11px 12px;
   font-size: .9rem;
 }
-#resultsPlayers.focus-layout .results-others .hole-cards-preview { gap: 6px; }
+/* An opponent's hole cards took 199px of a 387px box, because the three groups stacked in
+   a narrow column — which is most of why the main column sat in a void. On the side they
+   are one row: the labels go (a run of one, two and four cards needs no caption to say
+   which is which) and the groups are spaced far enough apart to still read as three hands. */
+#resultsPlayers.focus-layout .results-others .hole-cards-preview {
+  flex-wrap: nowrap;
+  gap: 14px;
+  padding-bottom: 8px;
+}
+#resultsPlayers.focus-layout .results-others .hc-label { display: none; }
+#resultsPlayers.focus-layout .results-others .hc-group { gap: 3px; }
+#resultsPlayers.focus-layout .results-others .hole-cards-preview .playing-card.small {
+  width: 32px;
+  height: 46px;
+  font-size: .78rem;
+}
 #resultsPlayers.focus-layout .results-others .cat-label { font-size: .78rem; }
 #resultsPlayers.focus-layout .results-others .board-eval { font-size: .8rem; }
 /* The side column repeats each hand's cards inside every board cell, which makes an

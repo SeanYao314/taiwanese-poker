@@ -55,7 +55,23 @@ async function waitForServer(url, timeoutMs = 15000) {
 
     assert(await page.locator('.player-list li').count() === 3, 'the lobby seats the host plus the requested bots');
     assert(await page.locator('.player-list li.is-bot').count() === 2, 'bot seats are marked as bots');
-    assert(await page.locator('.bot-tag').count() === 2, 'each bot shows a GTO BOT tag');
+    assert(await page.locator('.bot-tag').count() === 2, 'each bot seat is marked as a bot');
+    // The row already reads "GTO Bot" in the name; the marker is for a RENAMED bot, so it
+    // marks the seat rather than labelling it a second time — and it must not look like
+    // the ✕ button sitting next to it.
+    const marker = await page.$eval('.bot-tag', (n) => ({
+      text: n.textContent.trim(),
+      label: n.getAttribute('aria-label'),
+      bg: getComputedStyle(n).backgroundColor
+    }));
+    assert(marker.text.length <= 2, `the marker is a glyph, not a second label (${JSON.stringify(marker.text)})`);
+    assert(marker.label && /bot/i.test(marker.label), 'it still says what it is to a screen reader');
+    assert(marker.bg === 'rgba(0, 0, 0, 0)', 'and it has no chip behind it, so it does not read as a button');
+
+    // The lobby heading is "Room XXXX" at title size; the header chip saying it again six
+    // inches away is noise. It waits until play starts, when the heading is gone.
+    assert(!(await page.locator('#roomBadge').isVisible()),
+      'the room code is shown once in the lobby, not twice');
     assert(sig(await page.locator('#lobbyCount').innerText()) === '3', 'the player count includes bots');
 
     // --- rename ---
@@ -95,6 +111,9 @@ async function waitForServer(url, timeoutMs = 15000) {
     // --- a solo host can start against bots alone ---
     assert(await page.locator('#btnStart').isVisible(), 'the host can start the game with only bots to play against');
     await page.click('#btnStart');
+    await page.waitForSelector('#screen-game:not(.hidden)', { timeout: 30000 });
+    assert(await page.locator('#roomBadge').isVisible(),
+      'and it reappears in the header once play starts, where nothing else carries it');
     await page.waitForSelector('#screen-game:not(.hidden)', { timeout: 20000 });
     await page.waitForSelector('#tray .playing-card', { timeout: 20000 });
     assert(await page.locator('#tray .playing-card').count() === 7, 'the host is dealt a hand against the bots');
@@ -121,6 +140,31 @@ async function waitForServer(url, timeoutMs = 15000) {
     await page.waitForSelector('#screen-results:not(.hidden)', { timeout: 30000 });
     await page.waitForSelector('#scoreboard tr', { timeout: 40000 });
     // "Deep Stack" was the bot removed above, so the surviving custom name is "Half Typed"
+    // --- the results columns should end near each other ---
+    // Your hand is one box; the opponents stack beside it. An opponent's hole cards used
+    // to take 199px of a 387px box, because the three groups stacked in a narrow column —
+    // which left the main column sitting in 600px of nothing. On the side they are one row.
+    const cols = await page.evaluate(() => {
+      const H = (sel) => {
+        const n = document.querySelector(sel);
+        return n ? Math.round(n.getBoundingClientRect().height) : null;
+      };
+      const opp = document.querySelector('#resultsOthers .player-result');
+      if (!opp) return null;
+      const preview = opp.querySelector('.hole-cards-preview');
+      return {
+        mine: H('#resultsMine .player-result'),
+        others: H('#resultsOthers'),
+        rows: new Set([...preview.children].map((c) => c.offsetTop)).size,
+        previewH: Math.round(preview.getBoundingClientRect().height)
+      };
+    });
+    assert(cols && cols.rows === 1,
+      "an opponent's hole cards sit on one row rather than stacking three deep");
+    assert(cols.previewH < 90, `which keeps that row short (${cols.previewH}px, was 199)`);
+    assert(cols.others - cols.mine < 320,
+      `so the two columns end near each other (gap ${cols.others - cols.mine}px, was 604)`);
+
     const board = sig(await page.locator('#scoreboard').innerText());
     assert(/Half Typed/.test(board), 'a renamed bot carries its name onto the scoreboard (' + board.slice(0, 70) + ')');
     assert(!/Deep Stack/.test(board), 'a removed bot does not play or appear in the results');
