@@ -180,6 +180,39 @@ const DOMINANT = {
     assert(sums.a === hr.pointsThisHand.a && sums.b === hr.pointsThisHand.b,
       "every player's duels sum to exactly their score for the hand (homerun included)");
 
+    // --- per-category settling: the unit the felt reveal turns over ---
+    // Each hand-group is compared on BOTH boards, so a group can be won outright, or
+    // chopped by taking a board each. The reveal turns the loser's cards back face down,
+    // and on a chop turns BOTH down, so these three cases have to be derived correctly.
+    const cats = await page.evaluate((payload) => {
+      window.__revealInternals.setViewer('a');
+      const d = window.__revealInternals.buildDuel(payload, 'b');
+      return Object.fromEntries(Object.entries(d.byCat).map(([k, v]) =>
+        [k, { net: v.net, chop: v.chop, split: v.split, winner: v.winner, boards: v.boards.map((b) => b.winner) }]));
+    }, hr);
+    assert(Object.keys(cats).join(',') === 'one,two,four',
+      'a duel breaks into the three hand-groups, in playing order');
+    assert(Object.values(cats).every((c) => c.winner === 'a' && !c.chop),
+      'in a 6-for-6 sweep every group is won outright — nothing is chopped');
+    assert(cats.one.net === 2 && cats.two.net === 4 && cats.four.net === 6,
+      'a group won on both boards is worth double its per-board points (1/2/3 -> 2/4/6)');
+    assert(cats.one.net + cats.two.net + cats.four.net === hrDuel.net,
+      'the three group nets sum to the duel net the header shows');
+
+    // a real chop: each player takes one board of the same group
+    const chopCase = await page.evaluate((payload) => {
+      window.__revealInternals.setViewer('a');
+      const d = window.__revealInternals.buildDuel(payload, 'b');
+      const entry = Object.values(d.byCat).find((v) => v.split);
+      return entry ? { net: entry.net, chop: entry.chop, winner: entry.winner } : null;
+    }, bs);
+    if (chopCase) {
+      assert(chopCase.chop === true && chopCase.net === 0 && chopCase.winner === null,
+        'a group split one board each is a chop: no net points and no winner, so both hands fold');
+    } else {
+      console.log('ok: (no split-board group in this fixture — chop path covered by the live test)');
+    }
+
     // --- a four-handed table: three duels, each with six comparisons ---
     const four = makeResults([
       mk('a', 'Alice', ['Ac'], ['As', 'Ah'], ['Ks', 'Kh', 'Kd', 'Kc']),

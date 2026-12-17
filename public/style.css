@@ -1252,22 +1252,25 @@ select:focus { border-color: var(--felt); }
   #resultsPlayers.focus-layout { grid-template-columns: 1fr; }
 }
 
-/* ---------- slow reveal: one duel at a time ---------- */
+/* ---------- slow reveal: one duel at a time on the felt ----------
+   This used to stack every duel down the page, which meant scrolling through a lot of
+   detail to follow a hand. It is one table now: the opponent across from you, the two
+   runouts down the middle, your hand in front. Each duel replaces the last, so there is
+   only ever one thing on screen and nothing to scroll. */
 .duel-stage { margin: 4px 0 18px; }
 .duel {
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 14px 16px;
-  margin-bottom: 14px;
-  background: #fff;
-  transition: border-color .25s, box-shadow .25s;
+  border-radius: var(--r-lg);
+  padding: var(--s4);
+  background: var(--surface);
+  transition: border-color .25s var(--ease), box-shadow .25s var(--ease);
 }
 .duel.card-reveal { animation: panelFadeIn .4s ease-out; }
 .duel-head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
 }
 .duel-counter {
   font-size: .68rem;
@@ -1276,7 +1279,7 @@ select:focus { border-color: var(--felt); }
   text-transform: uppercase;
   color: #fff;
   background: var(--felt);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 3px 9px;
 }
 .duel-title { font-weight: 800; font-size: 1.02rem; }
@@ -1284,93 +1287,161 @@ select:focus { border-color: var(--felt); }
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   font-weight: 800;
-  font-size: 1.05rem;
+  font-size: 1.15rem;
   color: var(--muted);
 }
-.duel-score.pos { color: var(--felt); }
-.duel-score.neg { color: var(--red); }
+.duel-score.pos { color: var(--win); }
+.duel-score.neg { color: var(--loss); }
 
-.duel-sides {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
+/* the table itself */
+.duel-felt {
+  background: radial-gradient(ellipse at 50% 45%, #0e6c45 0%, var(--felt) 55%, var(--felt-dark) 100%);
+  border-radius: var(--r-lg);
+  padding: var(--s4) var(--s3) var(--s3);
+  box-shadow: inset 0 0 40px rgba(0, 0, 0, .3);
 }
-.duel-vs {
-  align-self: center;
+.duel-seat-name {
+  text-align: center;
+  color: rgba(255, 255, 255, .72);
+  font-size: .72rem;
   font-weight: 800;
-  font-size: .78rem;
-  color: var(--muted);
+  letter-spacing: .08em;
   text-transform: uppercase;
-}
-.duel-side {
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  padding: 9px 10px;
-  transition: opacity .45s ease, filter .45s ease, border-color .25s;
-}
-.duel-side-head {
-  font-weight: 800;
-  font-size: .85rem;
-  margin-bottom: 7px;
-}
-.duel-hand {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-bottom: 4px;
 }
-.duel-hand-label {
-  font-size: .68rem;
-  color: var(--muted);
-  min-width: 78px;
-  font-weight: 700;
-}
-.duel-hand.monster { background: #fff8e1; border-radius: 6px; padding: 2px 4px; }
-.duel-monster {
-  font-size: .62rem;
-  font-weight: 800;
-  letter-spacing: .04em;
-  color: #92400e;
-  background: #fde68a;
-  border-radius: 4px;
-  padding: 1px 5px;
-}
-.duel-monster.is-win { color: #fff; background: #d97706; }
+.duel-seat-name:last-child { margin: 6px 0 0; }
 
-/* the loser's hand dims once the duel is decided */
-.duel-side.duel-lost { opacity: .42; filter: grayscale(.65); }
-.duel-side.duel-won { border-color: var(--felt); }
-
-.duel-rows { margin-top: 12px; }
-.duel-row {
+/* the three hand-groups, side by side, so all six are visible without scrolling */
+.duel-hand-row {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 62px minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s2);
+  align-items: start;
+}
+.duel-group {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  padding: 5px 8px;
-  border-radius: 7px;
-  font-size: .85rem;
-  animation: logSlideIn .3s ease-out;
+  gap: 5px;
+  padding: 6px 4px;
+  border-radius: var(--r-md);
+  transition: opacity .45s var(--ease), filter .45s var(--ease),
+              background-color .3s var(--ease), box-shadow .3s var(--ease);
 }
-.duel-row + .duel-row { margin-top: 2px; }
-.duel-row.won { background: var(--win-bg); }
-.duel-row.lost { background: var(--loss-bg); }
-.duel-row.tied { background: var(--even-bg); }
-.dr-where { font-size: .7rem; font-weight: 800; color: var(--muted); text-transform: uppercase; }
-.dr-hand { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dr-theirs { text-align: right; }
-.dr-hand.dr-win { color: var(--ink); font-weight: 800; }
-.dr-pts {
+.duel-group-cards { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; }
+.duel-made {
+  font-size: .7rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, .55);
   text-align: center;
-  font-variant-numeric: tabular-nums;
-  font-weight: 800;
-  font-size: .9rem;
+  min-height: 1em;
+  opacity: 0;
+  transition: opacity .3s var(--ease);
 }
-.dr-pts.pos { color: var(--felt); }
-.dr-pts.neg { color: var(--red); }
-.dr-pts.even { color: var(--muted); font-size: .72rem; }
+.duel-made.shown { opacity: 1; }
+
+/* the hand that took the group stays up and lit; the one that lost goes back face down */
+.duel-group.kept {
+  background: rgba(255, 255, 255, .1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25);
+}
+.duel-group.folded { opacity: .4; filter: grayscale(.7); }
+.duel-group.monster.kept { box-shadow: inset 0 0 0 2px var(--accent); }
+
+/* the two runouts, down the middle */
+.duel-boards {
+  display: flex;
+  justify-content: center;
+  gap: var(--s5);
+  flex-wrap: wrap;
+  margin: var(--s3) 0;
+  padding: var(--s2) 0;
+  border-top: 1px solid rgba(255, 255, 255, .14);
+  border-bottom: 1px solid rgba(255, 255, 255, .14);
+}
+.duel-board { display: flex; align-items: center; gap: var(--s2); }
+.duel-board-label {
+  color: rgba(255, 255, 255, .6);
+  font-weight: 800;
+  font-size: .72rem;
+  letter-spacing: .08em;
+}
+.duel-board-cards { display: flex; gap: 4px; }
+
+/* per-group verdicts, under the columns they belong to */
+.duel-marks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+.duel-mark {
+  text-align: center;
+  min-height: 2.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  justify-content: flex-start;
+}
+.duel-mark-label {
+  font-size: .64rem;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, .45);
+}
+.duel-mark-result {
+  font-size: .8rem;
+  font-weight: 800;
+  color: #fff;
+  animation: bannerPop .35s ease-out;
+}
+.duel-mark-result.pos { color: #a8dfb9; }
+.duel-mark-result.neg { color: #ffb4a8; }
+.duel-mark-result.even { color: rgba(255, 255, 255, .7); }
+
+/* ---------- the card flip ----------
+   Each card carries two faces and turns on the Y axis, so a hand can be dealt face down,
+   turned over when its group is compared, and turned back when it loses. */
+.flip { width: 52px; height: 74px; perspective: 700px; flex: 0 0 auto; }
+.flip-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform .5s var(--ease);
+}
+.flip.is-up .flip-inner { transform: rotateY(180deg); }
+.flip-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  border-radius: var(--r-sm);
+}
+.flip-front { transform: rotateY(180deg); }
+.flip-front .playing-card { width: 100%; height: 100%; cursor: default; }
+.flip-front .playing-card:hover { transform: none; box-shadow: var(--shadow-card); }
+.flip-back {
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, .08) 0 4px, transparent 4px 8px),
+    linear-gradient(145deg, #1b4f8f, #12345f);
+  border: 1px solid rgba(255, 255, 255, .25);
+  box-shadow: var(--shadow-card);
+}
+.flip-back::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, .22);
+}
+
+@media (max-width: 720px) {
+  .flip { width: 38px; height: 54px; }
+  .duel-hand-row, .duel-marks { gap: 4px; }
+  .duel-boards { gap: var(--s3); }
+  .duel-made { font-size: .6rem; }
+}
 
 .duel-outcome {
   display: flex;

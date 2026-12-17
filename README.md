@@ -42,14 +42,15 @@ node tests/eval5i.test.js         # dependency-free: all 2,598,960 hands, both e
 node tests/bot.test.js            # dependency-free: GTO bot split quality
 node tests/bots_api.test.js       # dependency-free: bot seats over real HTTP + SSE
 node tests/duel_reveal.test.js    # slow showdown: duel maths + flourish tiers (Chromium)
+node tests/ui_coherence.test.js   # design tokens, one segmented control, focus, affordances
 node tests/practice_ui.test.js    # drives the practice drills in real Chromium (needs playwright)
 node tests/precision_ui.test.js   # EV precision presets + delta-table equivalence (Chromium)
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 206 assertions across the eight suites. The first four have no dependencies at all
+That's 243 assertions across the nine suites. The first four have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
-The four UI tests need `playwright` with a Chromium available and also start/stop their own
+The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
 
 ## How the game works
@@ -84,23 +85,40 @@ a wider main column with its full per-board detail, and the other players are co
 a side column showing what each of their hands *made* and what it scored, without repeating
 their cards in every cell. Your hand stays stuck in view while that column scrolls.
 
-**Slow** reorganizes the same information around the thing the fast reveal blurs. Scoring in
-this game is pairwise: you play a separate 6-comparison match against each opponent (3 hands
-× 2 boards), and your score for the hand is just the sum of those matches. Slow mode shows
-exactly that — one opponent at a time:
+**Slow** reorganizes the same information around the thing the fast reveal blurs. Scoring
+in this game is pairwise: you play a separate 6-comparison match against each opponent (3
+hands × 2 boards), and your score for the hand is just the sum of those matches. Slow mode
+shows exactly that, as a showdown on a table rather than a page of numbers.
 
-1. Both boards land first, since a duel spans them.
-2. **Duel 1 of 3 — You vs Alice.** Both holdings side by side, then the six comparisons step
-   through one at a time, each posting what either side made, who took it, and the running
-   duel score.
-3. A verdict (`You beat Alice by 6`), the loser's hand dims, and a big enough result gets a
-   flourish.
-4. On to the next opponent, and finally the full detail and scoreboard — the same end state
-   Fast reaches, so Skip works identically from either pace.
+One duel is on screen at a time and the next one **replaces** it, so nothing scrolls and
+there is only ever one thing to look at. The table is laid out the way you'd sit at it —
+your opponent across from you, the two runouts down the middle, your own hand in front:
+
+1. Both hands are dealt **face down** on the felt, with Board A and Board B already out.
+2. The **1-card hands turn over**, both players at once, and each side shows what it made
+   on the two boards.
+3. The group is settled, and the cards say the result:
+   - **one player takes it** — their hand stays face up and lit, the loser's **turns back
+     over and dims**
+   - **a chop** (a board each, or ties) — **both** hands turn back over, because neither
+     won anything
+4. Points post under that column, the running duel score updates, and the **2-card** hands
+   turn over. Then the **4-card PLO** hands.
+5. A verdict for the duel, a flourish if it was big, and on to the next opponent.
 
 You watch only the duels you're in: three of them at a four-handed table, not all six
-pairings. The duels you weren't part of still land in the scoreboard and the full comparison
-log.
+pairings. After the last one the felt clears and the full detail and scoreboard appear —
+the same end state Fast reaches, so Skip works identically from either pace. The duels you
+weren't part of still land in the scoreboard and the full comparison log.
+
+A hand-group is compared on *both* boards, so "who won the 1-card hand?" has three answers,
+not two, and that is what the cards are showing you:
+
+| group result | net | what the felt does |
+|---|---|---|
+| won on both boards | ±2 / ±4 / ±6 | winner stays up and lit, loser turns down |
+| won one, tied the other | ±1 / ±2 / ±3 | same — there is still a winner |
+| a board each, or both tied | 0 | **both** turn down — a chop pays nobody |
 
 Four things earn a flourish, strongest first — a sweep is already dominant, so only one
 banner fires per duel:
@@ -482,6 +500,75 @@ average — otherwise you could grind it down by redrilling hands you've already
 they just mark the mistake fixed. Estimate EV is intentionally not retryable: once you've been
 told the answer, re-guessing the same hand tests memory, not calibration.
 
+## Interface
+
+The app is one visual system rather than a pile of separately-styled screens, and a few
+things are enforced by `tests/ui_coherence.test.js` so they stay that way.
+
+### Design tokens
+
+`public/style.css` opens with a `:root` block that owns the palette, shape and spacing.
+Before it existed the stylesheet carried **63 distinct hard-coded hex values against 14
+tokens**, including four near-identical border greys — `#e5e7eb`, `#eef0f2`, `#f0f1f3` and
+`#d9dce1` — all doing the same job in different places. 79 of those values now resolve
+through tokens:
+
+| group | tokens |
+|---|---|
+| surfaces | `--surface`, `--surface-2`, `--surface-3` |
+| lines | `--line`, `--line-soft`, `--line-strong` |
+| outcome | `--win`, `--win-bg`, `--loss`, `--loss-bg`, `--even-bg` |
+| shape & depth | `--r-sm/md/lg/pill`, `--shadow-sm/md/lg/card` |
+| spacing | `--s1`…`--s6` |
+| interaction | `--focus`, `--ease` |
+
+The outcome tokens matter most: the same green now means "you won this" on a results cell,
+a duel row, a drill verdict and a practice EV figure, because they all read `--win`. The
+test asserts those four old greys appear nowhere outside `:root`.
+
+### One segmented control
+
+The interface asks "which one of these?" in five places — the landing tabs, the practice
+mode row, the EV precision presets, the showdown pace, and the card sort. Each had been
+written from scratch, so they disagreed on padding (`7px 16px` vs `5px 13px` vs `4px 10px`),
+on type size (`.85` / `.85` / `.8` / `.75rem`), and two of them weren't even the same idea —
+filled grey rectangles next to outlined pills.
+
+They are one control, so they now share one definition and differ only by a size variable.
+The test reads the computed border, radius, fill and weight of all four on-screen variants
+and asserts they are byte-identical; styling a sixth control by hand fails it.
+
+### Interaction states
+
+43 buttons, 10 inputs, 3 selects and 3 disclosure summaries previously shared a **single**
+`:focus-visible` rule, so a keyboard user had almost nothing to follow. There is now one
+ring, drawn with `box-shadow` so it follows the border radius of a pill and a card alike.
+The test tabs through the page like a keyboard user and asserts every control it lands on
+shows a ring — calling `.focus()` from script would not trigger `:focus-visible` and would
+quietly pass, so it presses Tab for real.
+
+Disabled primaries changed material rather than just fading. `opacity: .45` on a green
+button still reads as a green button, just dimmer, and people click it; a disabled **Lock
+Hand** or **Save This Split** is now grey. Because the fill is transitioned, the button
+visibly turns on at the moment your seventh card lands.
+
+Every button also gained hover and `:active` feedback, inputs and selects became one field
+material instead of white-bordered-vs-browser-grey, and `prefers-reduced-motion` went from
+covering one animation to covering all nine.
+
+### Arranger affordances
+
+An empty slot used to be a large dashed box, so "how many cards go here?" lived only in the
+heading. Each slot now shows **ghost card outlines for its remaining capacity** — one, two
+and four gaps you can count without reading — and they disappear as you fill it.
+
+Picking a card up lifts it off the felt with a shadow instead of only gaining a flat
+outline, and while a card is held, **every slot with room highlights itself**; a full slot
+switches from a dashed "drop here" edge to a solid settled one. Previously the only feedback
+was `:hover`, which tells you something is a slot but not whether it has room. All three
+arrangers — the live game, Practice's Explore, and the drills — share the two helpers that
+do this, so they cannot drift apart.
+
 ## Deploying so friends can join over the internet
 
 Because there's nothing to `npm install`, deployment is about as simple as it gets. A few good free/cheap options:
@@ -558,6 +645,7 @@ tests/bots_api.test.js   Dependency-free bot-seat tests over real HTTP + SSE
 tests/eval5i.test.js     Exhaustive proof that eval5i matches evaluate5 over all 2,598,960
                          five-card hands (dependency-free, ~20s)
 tests/duel_reveal.test.js    Slow showdown reveal: duel/scoreboard reconciliation (Chromium)
+tests/ui_coherence.test.js   Design-token layer, segmented-control unity, focus + affordances
 tests/practice_ui.test.js    Practice drills end-to-end UI test (real Chromium via playwright)
 tests/precision_ui.test.js   EV precision presets + delta-table equivalence (real Chromium)
 tests/lobby_bots_ui.test.js  Lobby bot controls UI test (real Chromium via playwright)

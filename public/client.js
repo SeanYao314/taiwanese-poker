@@ -872,6 +872,35 @@
       }
     });
 
+    // Per hand-group, across both boards. This is the unit the slow reveal turns over:
+    // each category is settled on its own before the next one is shown.
+    //   net > 0  you take the group outright          -> their cards go face down
+    //   net < 0  they take it                         -> your cards go face down
+    //   net == 0 a chop (a board each, or ties)       -> both go face down
+    const byCat = {};
+    DUEL_CATS.forEach((cat) => {
+      const inCat = comps.filter((c) => c.category === cat);
+      const boards = [0, 1].map((bi) => {
+        const c = inCat.find((x) => x.boardIndex === bi);
+        return { winner: c ? c.winner : null, points: c ? c.points : 0 };
+      });
+      let catNet = 0;
+      boards.forEach((b) => {
+        if (b.winner === me) catNet += b.points;
+        else if (b.winner === oppId) catNet -= b.points;
+      });
+      const split = boards[0].winner && boards[1].winner && boards[0].winner !== boards[1].winner;
+      byCat[cat] = {
+        cat,
+        boards,
+        net: catNet,
+        winner: catNet > 0 ? me : catNet < 0 ? oppId : null,
+        // "chop" is the headline case of a nil result: you each took a board.
+        chop: catNet === 0,
+        split: !!split
+      };
+    });
+
     const net = mine - theirs;
     const winner = net > 0 ? me : net < 0 ? oppId : null;
 
@@ -881,7 +910,7 @@
     else if (sweepBoard !== null) effect = { tier: 'sweep', label: '🧹 BOARD SWEEP', note: 'all three hands on ' + BOARD_LABEL[sweepBoard], who: sweepWinner };
     else if (Math.abs(net) >= DUEL_DOMINANT) effect = { tier: 'dominant', label: '💥 DOMINANT', note: Math.abs(net) + ' of ' + DUEL_MATCH_TOTAL + ' points', who: winner };
 
-    return { oppId, comps, mine, theirs, net, winner, homerun, effect };
+    return { oppId, comps, byCat, mine, theirs, net, winner, homerun, effect };
   }
 
   function duelsForViewer(r) {
@@ -891,35 +920,57 @@
       .filter((d) => d.comps.length > 0);
   }
 
-  // One side's hole cards, split into the three hands. Each row gets an id so the
-  // comparison steps can mark which hand just won or lost.
-  function duelSide(r, playerId, label, key, oppId) {
-    const side = document.createElement('div');
-    side.className = 'duel-side';
-    side.id = 'duelSide-' + oppId + '-' + key;
-
-    const head = document.createElement('div');
-    head.className = 'duel-side-head';
-    head.textContent = label;
-    side.appendChild(head);
-
-    const player = r.players.find((p) => p.id === playerId);
-    DUEL_CATS.forEach((cat) => {
-      const row = document.createElement('div');
-      row.className = 'duel-hand';
-      row.id = 'duelHand-' + oppId + '-' + key + '-' + cat;
-      const lbl = document.createElement('span');
-      lbl.className = 'duel-hand-label';
-      lbl.textContent = SLOT_TITLES[cat];
-      row.appendChild(lbl);
-      row.appendChild(cardRow(player.assignment[cat], { size: 'small' }));
-      side.appendChild(row);
-    });
-    return side;
+  // A card that can be turned over. The reveal starts every hand face down on the felt and
+  // turns groups up one at a time, so the card needs two faces rather than a single div.
+  function flipCardEl(card) {
+    const flip = document.createElement('div');
+    flip.className = 'flip';
+    const inner = document.createElement('div');
+    inner.className = 'flip-inner';
+    const back = document.createElement('div');
+    back.className = 'flip-face flip-back';
+    const front = document.createElement('div');
+    front.className = 'flip-face flip-front';
+    front.appendChild(cardEl(card));
+    inner.appendChild(back);
+    inner.appendChild(front);
+    flip.appendChild(inner);
+    return flip;
   }
 
-  function buildDuelPanel(r, duel, idx, total) {
+  // One player's three hand-groups, all face down to begin with.
+  function duelHandRow(r, playerId, oppId, key) {
+    const player = r.players.find((p) => p.id === playerId);
+    const row = document.createElement('div');
+    row.className = 'duel-hand-row';
+    DUEL_CATS.forEach((cat) => {
+      const group = document.createElement('div');
+      group.className = 'duel-group';
+      group.id = 'duelGroup-' + oppId + '-' + key + '-' + cat;
+
+      const cards = document.createElement('div');
+      cards.className = 'duel-group-cards';
+      player.assignment[cat].forEach((c) => cards.appendChild(flipCardEl(c)));
+      group.appendChild(cards);
+
+      const made = document.createElement('div');
+      made.className = 'duel-made';
+      made.id = 'duelMade-' + oppId + '-' + key + '-' + cat;
+      group.appendChild(made);
+
+      row.appendChild(group);
+    });
+    return row;
+  }
+
+  // The whole duel on one screen: them across the top, the two boards on the felt, you
+  // along the bottom. One duel is on screen at a time and the next one replaces it, so
+  // nothing scrolls and there is only ever one thing to look at.
+  function buildDuelTable(r, duel, idx, total) {
     const opp = r.players.find((p) => p.id === duel.oppId);
+    const stage = el('duelStage');
+    stage.innerHTML = '';
+
     const panel = document.createElement('div');
     panel.className = 'duel card-reveal';
     panel.id = 'duel-' + duel.oppId;
@@ -941,65 +992,131 @@
     head.appendChild(score);
     panel.appendChild(head);
 
-    const sides = document.createElement('div');
-    sides.className = 'duel-sides';
-    sides.appendChild(duelSide(r, state.playerId, 'You', 'me', duel.oppId));
-    const vs = document.createElement('div');
-    vs.className = 'duel-vs';
-    vs.textContent = 'vs';
-    sides.appendChild(vs);
-    sides.appendChild(duelSide(r, duel.oppId, opp.name, 'opp', duel.oppId));
-    panel.appendChild(sides);
+    const felt = document.createElement('div');
+    felt.className = 'duel-felt';
 
-    const rows = document.createElement('div');
-    rows.className = 'duel-rows';
-    rows.id = 'duelRows-' + duel.oppId;
-    panel.appendChild(rows);
+    const theirName = document.createElement('div');
+    theirName.className = 'duel-seat-name';
+    theirName.textContent = opp.name;
+    felt.appendChild(theirName);
+    felt.appendChild(duelHandRow(r, duel.oppId, duel.oppId, 'opp'));
+
+    // the two runouts, down the middle of the table
+    const boards = document.createElement('div');
+    boards.className = 'duel-boards';
+    [0, 1].forEach((bi) => {
+      const bl = document.createElement('div');
+      bl.className = 'duel-board';
+      const lbl = document.createElement('span');
+      lbl.className = 'duel-board-label';
+      lbl.textContent = bi === 0 ? 'A' : 'B';
+      bl.appendChild(lbl);
+      const cards = document.createElement('div');
+      cards.className = 'duel-board-cards';
+      r.boards[bi].forEach((c) => cards.appendChild(cardEl(c, { size: 'small' })));
+      bl.appendChild(cards);
+      boards.appendChild(bl);
+    });
+    felt.appendChild(boards);
+
+    felt.appendChild(duelHandRow(r, state.playerId, duel.oppId, 'me'));
+    const myName = document.createElement('div');
+    myName.className = 'duel-seat-name';
+    myName.textContent = 'You';
+    felt.appendChild(myName);
+
+    // the three per-group verdicts, under the columns they belong to
+    const marks = document.createElement('div');
+    marks.className = 'duel-marks';
+    DUEL_CATS.forEach((cat) => {
+      const m = document.createElement('div');
+      m.className = 'duel-mark';
+      m.id = 'duelMark-' + duel.oppId + '-' + cat;
+      m.innerHTML = '<span class="duel-mark-label">' + SLOT_TITLES[cat].replace(' Hand', '') + '</span>';
+      marks.appendChild(m);
+    });
+    felt.appendChild(marks);
+
+    panel.appendChild(felt);
 
     const outcome = document.createElement('div');
     outcome.className = 'duel-outcome hidden';
     outcome.id = 'duelOutcome-' + duel.oppId;
     panel.appendChild(outcome);
 
-    el('duelStage').appendChild(panel);
+    stage.appendChild(panel);
     return panel;
   }
 
-  // One comparison: what each side made, who took it, and the running duel score.
-  function addDuelRow(r, duel, comp, running) {
+  // Step 1 of a hand-group: both players' cards turn face up, and each side shows what it
+  // made on the two boards.
+  const FLIP_MS = 500;        // must match the .flip-inner transition
+  const FLIP_STAGGER_MS = 70; // each card in a group turns a beat after the one before it
+
+  function flipCategoryUp(r, duel, cat, revealCtx) {
+    // Inner timers go on the reveal's own list so Skip, a pace switch or the next hand
+    // cancels them — otherwise a hand's labels could surface over the following one.
+    const later = (fn, ms) => {
+      const t = setTimeout(() => { if (!revealCtx || !revealCtx.cancelled) fn(); }, ms);
+      if (revealCtx) revealCtx.timers.push(t);
+    };
+
+    [[state.playerId, 'me'], [duel.oppId, 'opp']].forEach(([pid, key]) => {
+      const group = el('duelGroup-' + duel.oppId + '-' + key + '-' + cat);
+      if (!group) return;
+      const flips = [...group.querySelectorAll('.flip')];
+      flips.forEach((f, i) => later(() => f.classList.add('is-up'), i * FLIP_STAGGER_MS));
+
+      const made = el('duelMade-' + duel.oppId + '-' + key + '-' + cat);
+      if (!made) return;
+      const a = r.evals[pid][cat][0].category;
+      const b = r.evals[pid][cat][1].category;
+      const monster = [0, 1].some((bi) => (r.evals[pid][cat][bi].score || [])[0] >= MONSTER_CATEGORY);
+      // Only once the cards have actually turned over — naming the hand while they are
+      // still mid-rotation gives the answer away before the reveal lands.
+      later(() => {
+        made.textContent = a === b ? a : 'A ' + a + ' · B ' + b;
+        made.classList.add('shown');
+        if (monster) group.classList.add('monster');
+      }, (flips.length - 1) * FLIP_STAGGER_MS + FLIP_MS);
+    });
+  }
+
+  // Step 2: the group is settled. The loser's cards turn back over and dim; on a chop both
+  // sides go down, because neither hand won anything.
+  function settleCategory(r, duel, cat, running) {
+    const info = duel.byCat[cat];
     const me = state.playerId;
-    const mineEval = r.evals[me][comp.category][comp.boardIndex];
-    const theirsEval = r.evals[duel.oppId][comp.category][comp.boardIndex];
-    const iWon = comp.winner === me;
-    const theyWon = comp.winner === duel.oppId;
+    const opp = r.players.find((p) => p.id === duel.oppId);
 
-    if (iWon) running.mine += comp.points;
-    else if (theyWon) running.theirs += comp.points;
+    const fold = (key) => {
+      const group = el('duelGroup-' + duel.oppId + '-' + key + '-' + cat);
+      if (!group) return;
+      group.classList.add('folded');
+      group.querySelectorAll('.flip').forEach((f) => f.classList.remove('is-up'));
+    };
+    const keep = (key) => {
+      const group = el('duelGroup-' + duel.oppId + '-' + key + '-' + cat);
+      if (group) group.classList.add('kept');
+    };
 
-    const row = document.createElement('div');
-    row.className = 'duel-row ' + (iWon ? 'won' : theyWon ? 'lost' : 'tied');
+    if (info.chop) { fold('me'); fold('opp'); }
+    else if (info.winner === me) { keep('me'); fold('opp'); }
+    else { keep('opp'); fold('me'); }
 
-    const where = document.createElement('span');
-    where.className = 'dr-where';
-    where.textContent = (comp.boardIndex === 0 ? 'A' : 'B') + ' · ' + SLOT_TITLES[comp.category].replace(' Hand', '');
-    row.appendChild(where);
+    if (info.net > 0) running.mine += info.net;
+    else if (info.net < 0) running.theirs += -info.net;
 
-    const mineCell = document.createElement('span');
-    mineCell.className = 'dr-hand dr-mine' + (iWon ? ' dr-win' : '');
-    mineCell.textContent = mineEval.category;
-    row.appendChild(mineCell);
-
-    const pts = document.createElement('span');
-    pts.className = 'dr-pts ' + (iWon ? 'pos' : theyWon ? 'neg' : 'even');
-    pts.textContent = iWon ? '+' + comp.points : theyWon ? '-' + comp.points : 'tie';
-    row.appendChild(pts);
-
-    const theirsCell = document.createElement('span');
-    theirsCell.className = 'dr-hand dr-theirs' + (theyWon ? ' dr-win' : '');
-    theirsCell.textContent = theirsEval.category;
-    row.appendChild(theirsCell);
-
-    el('duelRows-' + duel.oppId).appendChild(row);
+    const mark = el('duelMark-' + duel.oppId + '-' + cat);
+    if (mark) {
+      const verdict = document.createElement('span');
+      verdict.className = 'duel-mark-result ' + (info.net > 0 ? 'pos' : info.net < 0 ? 'neg' : 'even');
+      verdict.textContent = info.chop
+        ? (info.split ? 'Chop — a board each' : 'Chop')
+        : (info.net > 0 ? 'You take it ' : opp.name + ' takes it ') + fmtSigned(info.net);
+      mark.appendChild(verdict);
+      mark.classList.add('settled');
+    }
 
     const scoreEl = el('duelScore-' + duel.oppId);
     if (scoreEl) {
@@ -1007,33 +1124,12 @@
       scoreEl.className = 'duel-score ' + (running.mine > running.theirs ? 'pos'
         : running.mine < running.theirs ? 'neg' : '');
     }
-
-    // A rare hand is worth calling out on its own, whoever made it and whatever the
-    // duel's margin ends up being.
-    [[mineEval, 'me', iWon], [theirsEval, 'opp', theyWon]].forEach(([ev, key, won]) => {
-      if (!ev.score || ev.score[0] < MONSTER_CATEGORY) return;
-      const hand = el('duelHand-' + duel.oppId + '-' + key + '-' + comp.category);
-      if (!hand || hand.querySelector('.duel-monster')) return;
-      const tag = document.createElement('span');
-      tag.className = 'duel-monster' + (won ? ' is-win' : '');
-      tag.textContent = '🔥 ' + ev.category.toUpperCase();
-      hand.appendChild(tag);
-      hand.classList.add('monster');
-    });
   }
 
-  // End of a duel: the verdict, the loser's hand dimmed, and a flourish if it was big.
+  // End of a duel: the verdict, and a flourish if it was big.
   function settleDuel(r, duel, opts = {}) {
     const me = state.playerId;
     const opp = r.players.find((p) => p.id === duel.oppId);
-    const loserKey = duel.winner === me ? 'opp' : duel.winner === duel.oppId ? 'me' : null;
-    if (loserKey) {
-      const side = el('duelSide-' + duel.oppId + '-' + loserKey);
-      if (side) side.classList.add('duel-lost');
-      const winSide = el('duelSide-' + duel.oppId + '-' + (loserKey === 'me' ? 'opp' : 'me'));
-      if (winSide) winSide.classList.add('duel-won');
-    }
-
     const box = el('duelOutcome-' + duel.oppId);
     if (!box) return;
     box.innerHTML = '';
@@ -1041,8 +1137,6 @@
 
     const verdict = document.createElement('span');
     verdict.className = 'duel-verdict ' + (duel.net > 0 ? 'pos' : duel.net < 0 ? 'neg' : 'even');
-    // The margin reads better as a magnitude than as a signed number: "beat you by 6",
-    // not "beat you -6". A homerun says what the doubling actually came to.
     const margin = Math.abs(duel.net);
     const swing = Math.abs(duel.homerun ? duel.net * 2 : duel.net);
     verdict.textContent = duel.net === 0
@@ -1081,38 +1175,31 @@
     const duels = duelsForViewer(r);
     const queue = [];
 
-    // Both boards up front: a duel spans them, so you want them on screen before any
-    // comparison is made rather than discovering Board B halfway through.
-    [0, 1].forEach((bi) => {
-      queue.push({
-        delay: bi === 0 ? 450 : 350,
-        run: () => { el('revealStatus').textContent = 'Revealing ' + BOARD_LABEL[bi] + '…'; ensureBoardBlock(bi, BOARD_LABEL[bi]); }
-      });
-      r.boards[bi].forEach((c) => queue.push({ delay: 180, run: () => appendBoardCard(bi, c) }));
-    });
-
     duels.forEach((duel, i) => {
       const opp = r.players.find((p) => p.id === duel.oppId);
       const running = { mine: 0, theirs: 0 };
       queue.push({
-        delay: 700,
+        delay: i === 0 ? 500 : 1100,
         run: () => {
           el('revealStatus').textContent = 'You vs ' + opp.name + ' — duel ' + (i + 1) + ' of ' + duels.length;
-          buildDuelPanel(r, duel, i + 1, duels.length);
-          const panel = el('duel-' + duel.oppId);
-          if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          buildDuelTable(r, duel, i + 1, duels.length);
         }
       });
-      duel.comps.forEach((comp) => {
-        queue.push({ delay: 620, run: () => addDuelRow(r, duel, comp, running) });
+      DUEL_CATS.forEach((cat) => {
+        queue.push({ delay: 800, run: () => flipCategoryUp(r, duel, cat, myRevealState) });
+        queue.push({ delay: 1500, run: () => settleCategory(r, duel, cat, running) });
       });
-      queue.push({ delay: 700, run: () => settleDuel(r, duel) });
-      queue.push({ delay: duel.effect ? 1100 : 450, run: () => {} });
+      queue.push({ delay: 900, run: () => settleDuel(r, duel) });
     });
 
-    queue.push({ delay: 500, run: () => { el('revealStatus').textContent = 'Tallying final results…'; } });
+    queue.push({ delay: duels.some((d) => d.effect) ? 1400 : 900,
+      run: () => { el('revealStatus').textContent = 'Tallying final results…'; } });
     const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
-    queue.push({ delay: 400, run: () => { renderFullDetail(r); if (hasHomerun) showHomerunBanner(r, nameMapFor(r)); } });
+    queue.push({ delay: 400, run: () => {
+      el('duelStage').classList.add('hidden');
+      renderFullDetail(r);
+      if (hasHomerun) showHomerunBanner(r, nameMapFor(r));
+    } });
     queue.push({ delay: hasHomerun ? 900 : 250, run: () => finishReveal(r) });
 
     runQueue(myRevealState, queue);
@@ -1345,18 +1432,10 @@
   function fastForwardResults(r) {
     // Skipping mid-duel shouldn't leave half-played duels on screen: finish them all
     // instantly (silently — no sounds or animations for a skip), then show the detail.
-    if (revealPace === 'slow') {
-      const stage = el('duelStage');
-      stage.innerHTML = '';
-      stage.classList.remove('hidden');
-      const duels = duelsForViewer(r);
-      duels.forEach((duel, i) => {
-        buildDuelPanel(r, duel, i + 1, duels.length);
-        const running = { mine: 0, theirs: 0 };
-        duel.comps.forEach((comp) => addDuelRow(r, duel, comp, running));
-        settleDuel(r, duel, { silent: true });
-      });
-    }
+    // Slow mode shows one duel at a time on the felt and clears it at the end anyway, so
+    // skipping just means going straight to that end state.
+    el('duelStage').innerHTML = '';
+    el('duelStage').classList.add('hidden');
 
     renderFullDetail(r);
     const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
@@ -3533,6 +3612,7 @@
     buildDuel: (r, oppId) => buildDuel(r, oppId),
     duelsForViewer: (r) => duelsForViewer(r),
     setViewer: (id) => { state.playerId = id; },
+    lastResults: () => state.lastResults,
     DUEL_DOMINANT, MONSTER_CATEGORY
   };
 
