@@ -110,6 +110,16 @@ body {
   padding: 20px 16px 60px;
 }
 
+/* #app centres its child, so a screen used to be a shrink-to-fit flex item and every
+   panel tracked whatever was inside it — which made the results panel visibly resize as
+   the reveal filled it in. A screen takes the full width; the panel's own max-width is
+   what decides how wide it actually is. */
+.screen {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
 .screen.hidden { display: none; }
 .hidden { display: none !important; }
 
@@ -1294,11 +1304,19 @@ select:focus { border-color: var(--felt); }
 .duel-score.neg { color: var(--loss); }
 
 /* the table itself */
+/* The table is a fixed stage, not a box that grows as cards land on it. Everything that
+   appears later — dealt cards, made-hand lines, verdicts — has its space reserved from the
+   start, and the felt is centred inside a set height, so the surface never jumps while you
+   are watching a hand play out. */
 .duel-felt {
   background: radial-gradient(ellipse at 50% 45%, #0e6c45 0%, var(--felt) 55%, var(--felt-dark) 100%);
   border-radius: var(--r-lg);
   padding: var(--s4) var(--s3) var(--s3);
   box-shadow: inset 0 0 40px rgba(0, 0, 0, .3);
+  min-height: 500px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 .duel-seat-name {
   text-align: center;
@@ -1333,18 +1351,29 @@ select:focus { border-color: var(--felt); }
   gap: 4px;
   justify-content: center;
   flex-wrap: wrap;
-  padding-top: 11px;   /* headroom for the dealer's push */
+  padding-top: 11px;        /* headroom for the dealer's push */
+  min-height: 85px;         /* a card's height, so an undealt group holds its place */
+  align-content: flex-start;
 }
 .duel-made {
-  font-size: .7rem;
-  font-weight: 700;
-  color: rgba(255, 255, 255, .55);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 2.1em;        /* both runout lines, reserved before either is filled */
   text-align: center;
-  min-height: 1em;
-  opacity: 0;
-  transition: opacity .3s var(--ease);
 }
-.duel-made.shown { opacity: 1; }
+.duel-made-line {
+  font-size: .68rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, .5);
+  opacity: 0;
+  transition: opacity .25s var(--ease);
+}
+.duel-made-line.shown { opacity: 1; }
+.duel-made-line.won { color: #a8dfb9; }
+.duel-made-line.lost { color: rgba(255, 255, 255, .45); }
+.duel-made-line.tied { color: rgba(255, 255, 255, .6); }
+.duel-made-line.monster { color: var(--accent); }
 
 /* the hand that took the group stays up and lit; the one that lost goes back face down */
 .duel-group.kept {
@@ -1363,12 +1392,17 @@ select:focus { border-color: var(--felt); }
   flex-wrap: wrap;
   padding: 12px 0 5px;  /* headroom for the dealer's push */
 }
-.duel-split {
-  height: 1px;
-  background: rgba(255, 255, 255, .16);
-  margin: 2px 10%;
+.duel-board {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 4px 8px;
+  border-radius: var(--r-md);
+  transition: background-color .3s var(--ease);
 }
-.duel-board { display: flex; align-items: center; gap: var(--s2); }
+/* the runout currently being compared */
+.duel-board.live { background: rgba(255, 255, 255, .09); }
+.duel-board.live .duel-board-label { color: #fff; }
 .duel-board-label {
   color: rgba(255, 255, 255, .6);
   font-weight: 800;
@@ -1392,9 +1426,9 @@ select:focus { border-color: var(--felt); }
   border-radius: var(--r-sm);
   z-index: 2;
 }
-/* once a group has been compared, the cards that did not play recede */
-.duel-group.compared .duel-group-cards .flip:not(.played),
-.duel-boards.compared .playing-card:not(.played) { opacity: .5; }
+/* while a group is being compared, cards that are not in the winning five recede */
+.duel-board.live .playing-card:not(.played) { opacity: .5; }
+.duel-group.active .duel-group-cards .flip:not(.played) { opacity: .62; }
 
 .duel-group-cap {
   font-size: .6rem;
@@ -1481,7 +1515,10 @@ select:focus { border-color: var(--felt); }
   .duel-head { flex-wrap: wrap; gap: var(--s2); }
   .duel-score { font-size: 1rem; }
 }
+@media (max-width: 760px) { .duel-felt { min-height: 484px; } }
 @media (max-width: 560px) {
+  .duel-felt { min-height: 545px; }
+  .duel-group-cards { min-height: 62px; }
   .flip { width: 32px; height: 45px; }
   .duel-board-cards .playing-card.small { width: 30px; height: 43px; font-size: .72rem; }
   .duel-board-cards { min-height: 46px; gap: 3px; }
@@ -1496,6 +1533,7 @@ select:focus { border-color: var(--felt); }
 }
 
 .duel-outcome {
+  min-height: 2.1em;
   display: flex;
   align-items: center;
   flex-wrap: wrap;

@@ -213,59 +213,81 @@ const DOMINANT = {
       console.log('ok: (no split-board group in this fixture — chop path covered by the live test)');
     }
 
-    // --- the dealer's push: the five cards that actually play get raised ---
-    // The reveal raises each player's best five on their own copy of the board, plus the
-    // hole cards that played. Those five come from the server payload, so this checks the
-    // DOM against the payload rather than against a second implementation of the rules.
+    // --- the dealer's push: only the winning five is raised, on one shared board ---
+    // There is a single copy of each runout, the way a real table has one board. For each
+    // comparison the dealer pushes the WINNER's five forward — their cards in the board
+    // and their own hole cards — and the loser's stay flat. Checking this against the
+    // server's own `evals[...].cards` rather than a second implementation of the rules.
     const pushes = await page.evaluate((payload) => {
       window.__revealInternals.setViewer('a');
-      const duel = window.__revealInternals.renderDuelTable(payload, 'b');
-      const out = { cats: {}, plo: [] };
+      const out = { board: {}, holes: {}, plo: [], loserRaised: 0, madeLines: 0 };
+      let duel = null;
       for (const cat of ['one', 'two', 'four']) {
-        window.__revealInternals.pushBestFive(payload, 'b', cat);
-        for (const [pid, key] of [['a', 'me'], ['b', 'opp']]) {
-          for (const bi of [0, 1]) {
-            const best = payload.evals[pid][cat][bi].cards || [];
-            const expected = best.filter((c) => payload.boards[bi].includes(c)).sort();
-            const raised = [...document.querySelectorAll(
-              '#duelBoardCards-' + duel.oppId + '-' + key + '-' + bi + ' .playing-card.played')]
-              .map((n) => n.dataset.card).sort();
-            out.cats[cat + ':' + key + ':' + bi] = raised.join() === expected.join();
-            if (cat === 'four') {
-              const hole = payload.players.find((p) => p.id === pid).assignment.four;
-              out.plo.push({
-                fromHole: best.filter((c) => hole.includes(c)).length,
-                fromBoard: best.filter((c) => payload.boards[bi].includes(c)).length,
-                total: best.length
-              });
-            }
+        // A fresh table per group, because the live reveal clears the previous group's
+        // highlights as it turns the next one over. Within a group, Board A's push stays
+        // up while Board B is compared, so expectations accumulate across the two boards.
+        duel = window.__revealInternals.renderDuelTable(payload, 'b');
+        const expectHoles = { me: new Set(), opp: new Set() };
+        for (const bi of [0, 1]) {
+          window.__revealInternals.revealBoard(payload, 'b', cat, bi);
+          const winner = duel.byCat[cat].boards[bi].winner;
+          const best = winner ? (payload.evals[winner][cat][bi].cards || []) : [];
+
+          const expected = best.filter((c) => payload.boards[bi].includes(c)).sort();
+          const raised = [...document.querySelectorAll(
+            '#duelBoardCards-' + duel.oppId + '-' + bi + ' .playing-card.played')]
+            .map((n) => n.dataset.card).sort();
+          out.board[cat + ':board' + bi] = { raised, expected, ok: raised.join() === expected.join() };
+
+          if (winner) {
+            const winKey = winner === 'a' ? 'me' : 'opp';
+            const hole = payload.players.find((p) => p.id === winner).assignment[cat];
+            best.filter((c) => hole.includes(c)).forEach((c) => expectHoles[winKey].add(c));
           }
+          for (const key of ['me', 'opp']) {
+            const raisedHoles = [...document.querySelectorAll(
+              '#duelGroupCards-' + duel.oppId + '-' + key + '-' + cat + ' .flip.played')]
+              .map((n) => n.querySelector('.playing-card').dataset.card).sort();
+            const want = [...expectHoles[key]].sort();
+            out.holes[cat + ':board' + bi + ':' + key] = { raisedHoles, want, ok: raisedHoles.join() === want.join() };
+            if (want.length === 0) out.loserRaised += raisedHoles.length;
+          }
+
+          if (cat === 'four' && winner) {
+            const hole = payload.players.find((p) => p.id === winner).assignment.four;
+            out.plo.push({
+              fromHole: best.filter((c) => hole.includes(c)).length,
+              fromBoard: best.filter((c) => payload.boards[bi].includes(c)).length,
+              total: best.length
+            });
+          }
+          out.madeLines += document.querySelectorAll('.duel-made-line.shown').length;
         }
       }
-      // hole cards that played, for the 2-card group
-      const holeRaised = [...document.querySelectorAll(
-        '#duelGroupCards-' + duel.oppId + '-me-two .flip.played')].length;
-      out.holeRaisedTwo = holeRaised;
-      out.holeTotalTwo = document.querySelectorAll(
-        '#duelGroupCards-' + duel.oppId + '-me-two .flip').length;
+      out.boardCopies = document.querySelectorAll('[id^="duelBoardCards-"]').length;
       return out;
     }, hr);
 
-    const pushChecks = Object.entries(pushes.cats);
-    assert(pushChecks.length === 12, 'the push is checked for 3 groups x 2 players x 2 boards');
-    const wrong = pushChecks.filter(([, ok]) => !ok).map(([k]) => k);
+    assert(pushes.boardCopies === 2,
+      'there is one copy of each runout on the table, not one per player');
+    const wrong = Object.entries(pushes.board).filter(([, v]) => !v.ok).map(([k]) => k);
     assert(wrong.length === 0,
-      'every raised board card is exactly the best five the server computed'
+      "the raised board cards are exactly the winner's best five"
         + (wrong.length ? ' — wrong for: ' + wrong.join(', ') : ''));
+    const holeWrong = Object.entries(pushes.holes).filter(([, v]) => !v.ok)
+      .map(([k, v]) => k + ' (raised ' + JSON.stringify(v.raisedHoles) + ', wanted ' + JSON.stringify(v.want) + ')');
+    assert(holeWrong.length === 0,
+      "the winner's own cards rise with their board cards, and nobody else's do"
+        + (holeWrong.length ? ' — ' + holeWrong.join('; ') : ''));
+    assert(pushes.loserRaised === 0, "the losing hand's cards stay flat");
+    assert(pushes.madeLines === 18,
+      'both players get a named hand for each runout, revealed one board at a time (got '
+        + pushes.madeLines + ')');
 
-    assert(pushes.plo.length === 4, 'the PLO group is checked on both boards for both players');
-    assert(pushes.plo.every((x) => x.total === 5),
-      'a best hand is always exactly five cards');
+    assert(pushes.plo.length > 0, 'the PLO group was compared');
+    assert(pushes.plo.every((x) => x.total === 5), 'a best hand is always exactly five cards');
     assert(pushes.plo.every((x) => x.fromHole === 2 && x.fromBoard === 3),
       'a PLO hand always plays exactly 2 of its own cards and 3 from the board');
-
-    assert(pushes.holeRaisedTwo <= pushes.holeTotalTwo && pushes.holeTotalTwo === 2,
-      'the 2-card group holds two cards, and only the ones that played are raised');
 
     // --- a four-handed table: three duels, each with six comparisons ---
     const four = makeResults([
