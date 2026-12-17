@@ -205,6 +205,14 @@
   // An empty slot used to be a large dashed box with nothing in it, so "how many cards go
   // here?" lived only in the heading. Ghost outlines make the capacity visible: one, two
   // and four card-shaped gaps you can count without reading.
+  // The "click a card, then a hand" line is instruction, not information: it earns its
+  // place while the hand is untouched and is noise the moment you have shown you know how.
+  // It fades rather than vanishing, so nothing on the row jumps when it goes.
+  function setTrayHint(id, stillNeeded) {
+    const hint = el(id);
+    if (hint) hint.classList.toggle('spent', !stillNeeded);
+  }
+
   function fillSlotGhosts(container, placed, capacity) {
     for (let i = placed; i < capacity; i++) {
       const ghost = document.createElement('div');
@@ -492,6 +500,8 @@
       fillSlotGhosts(container, state.assignment[slot].length, cap[slot]);
     });
     markDropTargets('gameSlots', state.assignment, !disabled && !!state.selectedCard, cap);
+    setTrayHint('gameTrayHint', !disabled
+      && !state.assignment.one.length && !state.assignment.two.length && !state.assignment.four.length);
 
     const tray = el('tray');
     tray.innerHTML = '';
@@ -790,8 +800,11 @@
     el('scoreboard').innerHTML = '';
     el('scoreboard').classList.remove('card-reveal');
     el('comparisonLog').innerHTML = '';
+    // Closed. It is every comparison at the table as raw text — the longest thing on the
+    // page and, now that the duels walk you through the hand, the least needed. It stays
+    // one click away for anyone checking the arithmetic.
     const logDetails = el('comparisonLog').closest('details');
-    if (logDetails) logDetails.open = true;
+    if (logDetails) logDetails.open = false;
     hide('btnNextHand');
   }
 
@@ -1793,6 +1806,8 @@
       fillSlotGhosts(container, practice.assignment[slot].length, CAPACITY[slot]);
     });
     markDropTargets('practiceSlots', practice.assignment, !!practice.selectedCard);
+    setTrayHint('practiceTrayHint', !practice.assignment.one.length
+      && !practice.assignment.two.length && !practice.assignment.four.length);
 
     const tray = el('pTray');
     tray.innerHTML = '';

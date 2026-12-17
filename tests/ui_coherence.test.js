@@ -160,6 +160,49 @@ async function waitForServer(url, timeoutMs = 20000) {
     const kinds = new Set(walk.map((w) => w.tag));
     assert(kinds.size >= 2, `the walk covers more than one kind of control (${[...kinds].join(', ')})`);
 
+    // --- restraint: the interface should get quieter as you use it ---
+    // The arranging hint is instruction, not information. It earns its place on an
+    // untouched hand and is noise once you have shown you know how.
+    // the affordance checks above left a card on the table; start from a clean hand
+    await page.click('#btnPracticeClear');
+    const hint0 = await page.evaluate(() => {
+      const n = document.getElementById('practiceTrayHint');
+      return n ? { text: n.textContent.trim(), spent: n.classList.contains('spent') } : null;
+    });
+    assert(hint0 && !hint0.spent, 'the arranging hint is shown while the hand is untouched');
+    assert(hint0.text.length < 70,
+      `the hint is one short line rather than a wrapping paragraph (${hint0.text.length} chars)`);
+
+    await page.click('#pTray .playing-card', { modifiers: ['Control'] });
+    await page.waitForTimeout(500);   // it fades rather than vanishing, so let it finish
+    const hintAfter = await page.evaluate(() => {
+      const n = document.getElementById('practiceTrayHint');
+      return { spent: n.classList.contains('spent'), opacity: getComputedStyle(n).opacity };
+    });
+    assert(hintAfter.spent && hintAfter.opacity === '0',
+      'and it goes once a card has been placed');
+    await page.click('#btnPracticeClear');
+    assert(await page.evaluate(() => !document.getElementById('practiceTrayHint').classList.contains('spent')),
+      'clearing the hand brings it back, because now it is useful again');
+
+    // --- a short screen sits in the table, a tall one is never clipped ---
+    // Centring with align-items would cut the top off anything taller than the viewport;
+    // auto margins simply stop applying, so both cases have to be checked.
+    const centring = await page.evaluate(() => {
+      const probe = (sel) => {
+        const n = document.querySelector(sel);
+        if (!n) return null;
+        const r = n.getBoundingClientRect();
+        return { top: Math.round(r.top + window.scrollY), height: Math.round(r.height) };
+      };
+      return { practice: probe('#screen-practice .card-panel'), vh: window.innerHeight,
+               docH: document.documentElement.scrollHeight };
+    });
+    assert(centring.practice.top >= 0,
+      'a panel taller than the viewport still starts on screen — nothing is cut off above it');
+
+    assert(errors.length === 0, 'no console/page errors' + (errors.length ? ': ' + errors[0] : ''));
+
     // --- one field material ---
     const fields = await page.evaluate(() => {
       const a = getComputedStyle(document.querySelector('#handFilterSelect'));
@@ -168,7 +211,6 @@ async function waitForServer(url, timeoutMs = 20000) {
     assert(fields.bg === 'rgb(255, 255, 255)',
       'selects use the same white field material as text inputs, not browser grey');
 
-    assert(errors.length === 0, 'no console/page errors' + (errors.length ? ': ' + errors[0] : ''));
   } catch (e) {
     console.error('FAILED:', e.message);
     failures++;

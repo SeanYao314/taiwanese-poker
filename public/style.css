@@ -108,7 +108,14 @@ body {
   display: flex;
   justify-content: center;
   padding: 20px 16px 60px;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
+/* Short screens sit in the middle of the table rather than pinned to the top with half a
+   screen of empty felt under them. `margin: auto` rather than `align-items: center`
+   deliberately: centring a flex item that is TALLER than its container clips the overflow
+   and makes the top unreachable, whereas auto margins simply stop applying. */
+.screen { margin-block: auto; }
 
 /* #app centres its child, so a screen used to be a shrink-to-fit flex item and every
    panel tracked whatever was inside it — which made the results panel visibly resize as
@@ -1679,3 +1686,9 @@ select:focus { border-color: var(--felt); }
 @media (prefers-reduced-motion: reduce) {
   .tomato-shake { animation: none; }
 }
+
+/* The arranging hint earns its place on an untouched hand and is noise once you have
+   placed a card. It fades rather than being removed, so the row never reflows. */
+.tray-hint { transition: opacity .35s var(--ease); }
+.tray-hint.spent { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .tray-hint { transition: none; } }

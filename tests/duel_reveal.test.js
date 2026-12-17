@@ -337,6 +337,17 @@ const DOMINANT = {
     assert(unit['four:me'].all === 4 && unit['four:opp'].all === 4,
       'including the 4-card PLO hand, where a stagger would be most visible');
 
+    // --- the results page ends quiet ---
+    // The full comparison log is every pairing at the table as raw text: the longest thing
+    // on the page and, now the duels walk you through the hand, the least needed. It stays
+    // one click away rather than dumped open under the scoreboard.
+    const logState = await page.evaluate(() => {
+      const d = document.getElementById('comparisonLog').closest('details');
+      return { open: d.open, present: !!d };
+    });
+    assert(logState.present && logState.open === false,
+      'the full comparison log is there but closed, so the page ends on the scoreboard');
+
     // --- the preference is per-player and sticks ---
     // The control lives on the results screen, which is hidden on the landing page, so
     // this drives the real click handler directly rather than a user-visible click.

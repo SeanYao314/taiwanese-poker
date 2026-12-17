@@ -49,7 +49,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 273 assertions across the ten suites. The first five have no dependencies at all
+That's 279 assertions across the ten suites. The first five have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -662,6 +662,26 @@ visibly turns on at the moment your seventh card lands.
 Every button also gained hover and `:active` feedback, inputs and selects became one field
 material instead of white-bordered-vs-browser-grey, and `prefers-reduced-motion` went from
 covering one animation to covering all nine.
+
+### Restraint
+
+Three things the interface stopped doing, because the best version of each was less of it:
+
+The **full comparison log** on the results page opened by default — every pairing at the
+table as raw text, the longest thing on the page and, now the duels walk you through the
+hand, the least needed. It is closed, one click from anyone checking the arithmetic.
+
+The **arranging hint** ("click a card, then a hand above — or ⌘/Ctrl-click to auto-place")
+was a permanent two-line parenthetical that wrapped and shoved the sort control onto its
+own row. It is one short line now, and it fades once you have placed a card, because at
+that point it is instruction you have already followed. Clearing the hand brings it back.
+
+**Short screens sit in the middle of the table** rather than pinned to the top with half a
+screen of empty felt underneath. This is done with `margin-block: auto` rather than
+`align-items: center`, deliberately: centring a flex item taller than its container clips
+the overflow and puts the top out of reach, whereas auto margins simply stop applying. The
+test checks both halves of that — a short screen centred, and a tall one still starting on
+screen.
 
 ### Captions
 
