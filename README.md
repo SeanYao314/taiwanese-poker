@@ -48,7 +48,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 243 assertions across the nine suites. The first four have no dependencies at all
+That's 249 assertions across the nine suites. The first four have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -91,20 +91,40 @@ hands × 2 boards), and your score for the hand is just the sum of those matches
 shows exactly that, as a showdown on a table rather than a page of numbers.
 
 One duel is on screen at a time and the next one **replaces** it, so nothing scrolls and
-there is only ever one thing to look at. The table is laid out the way you'd sit at it —
-your opponent across from you, the two runouts down the middle, your own hand in front:
+there is only ever one thing to look at.
 
-1. Both hands are dealt **face down** on the felt, with Board A and Board B already out.
-2. The **1-card hands turn over**, both players at once, and each side shows what it made
-   on the two boards.
-3. The group is settled, and the cards say the result:
-   - **one player takes it** — their hand stays face up and lit, the loser's **turns back
-     over and dims**
-   - **a chop** (a board each, or ties) — **both** hands turn back over, because neither
-     won anything
-4. Points post under that column, the running duel score updates, and the **2-card** hands
-   turn over. Then the **4-card PLO** hands.
+It opens with a sweat rather than a verdict. Your own seven cards land one at a time — face
+up, since they're yours — and then the two runouts come out a card at a time. Only once
+both boards are down does it cut to the duels.
+
+The table is laid out the way you'd sit at it: your opponent across from you, **their copy
+of the two runouts**, then **your copy**, then your own hand in front. The board is the same
+ten cards both times, but the five each of you *plays* out of it is not, which is exactly
+why it's drawn twice — it lets both best hands be pushed forward at once instead of two
+players fighting over one row of cards.
+
+Each hand-group is then turned over in turn:
+
+1. The **1-card hands turn over**, both players at once.
+2. **The dealer's push.** The five cards that actually make each hand lift and light up —
+   on the hole cards *and* on that player's own copy of the board — while everything that
+   didn't play dims back. On a board of `A♦7♥7♣K♠2♦`, holding `A♥Q♠`, your `A♦7♥7♣K♠` and
+   your `A♥` rise together; your queen stays put. The five come straight out of the results
+   payload (`evals[player][group][board].cards`), so the highlight is the hand the server
+   actually scored, not a second guess at it.
+3. The group settles: the winner's hand stays up and lit, the loser's **turns back over and
+   dims**, and on a chop **both** turn down.
+4. Points post under that column, the duel score updates, and the **2-card** hands turn
+   over. Then the **4-card PLO** hands.
 5. A verdict for the duel, a flourish if it was big, and on to the next opponent.
+
+Each comparison holds for a full second longer than the cards need to turn, which is the
+difference between seeing that you won and seeing *why*.
+
+A PLO hand always plays exactly two of its own cards and three from the board — that isn't
+enforced by the reveal, it's structural: `bestPLO()` only ever builds a hand from two hole
+cards and three board cards, so the pushed-up five are always 2 + 3. The test asserts it
+anyway, on both boards for both players.
 
 You watch only the duels you're in: three of them at a four-handed table, not all six
 pairings. After the last one the felt clears and the full detail and scoreboard appear —
@@ -555,6 +575,34 @@ visibly turns on at the moment your seventh card lands.
 Every button also gained hover and `:active` feedback, inputs and selects became one field
 material instead of white-bordered-vs-browser-grey, and `prefers-reduced-motion` went from
 covering one animation to covering all nine.
+
+### Captions
+
+Small uppercase labels had accumulated independently all over the app — "REVEAL:", "EV
+PRECISION", "Sort:", the seat names, the board letters, the group captions — at four sizes
+(.6 / .68 / .72 / .78rem), two weights and five different letter-spacings. They're one
+thing, so they share one treatment, and only the scale varies where the space genuinely
+differs.
+
+### The felt on a narrow screen
+
+The duel table is the densest thing in the app: two hand rows, two board strips and a
+verdict row, 34 cards in all. It can't shrink by reflowing — a board that wraps mid-runout
+stops reading as a board — so below 560px the cards scale down and the two runouts **stack**
+instead, each staying a readable run of five.
+
+### What the reveal says out loud
+
+The showdown already narrates itself on screen ("Running Board A…", "You vs Alice — duel 1
+of 3"), but that text reached nobody using a screen reader. It's a live region now, so the
+narration is announced as it changes. Cards carry a real label too: a card used to read out
+as its two glyphs, with a suit symbol a screen reader may skip entirely, which makes a hand
+unreadable — each one now announces itself as "Ace of spades".
+
+Three things were considered and left out for making the table busier rather than clearer:
+a pause/resume control (another button beside Skip), a per-duel progress dotted indicator
+(the header already says "Duel 1 of 3"), and showing both players' best five on a single
+shared board (the reason there are two board strips in the first place).
 
 ### Arranger affordances
 

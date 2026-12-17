@@ -174,7 +174,10 @@
         </div>
       </div>
 
-      <p id="revealStatus" class="reveal-status hidden"></p>
+      <!-- The reveal narrates itself here ("Running Board A…", "You vs Alice — duel 1 of
+           3"). As a live region that narration reaches a screen reader too, which is
+           otherwise told nothing at all while the whole showdown plays out. -->
+      <p id="revealStatus" class="reveal-status hidden" role="status" aria-live="polite" aria-atomic="true"></p>
 
       <div id="homerunBanner" class="homerun-banner hidden"></div>
 

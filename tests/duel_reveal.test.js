@@ -213,6 +213,60 @@ const DOMINANT = {
       console.log('ok: (no split-board group in this fixture — chop path covered by the live test)');
     }
 
+    // --- the dealer's push: the five cards that actually play get raised ---
+    // The reveal raises each player's best five on their own copy of the board, plus the
+    // hole cards that played. Those five come from the server payload, so this checks the
+    // DOM against the payload rather than against a second implementation of the rules.
+    const pushes = await page.evaluate((payload) => {
+      window.__revealInternals.setViewer('a');
+      const duel = window.__revealInternals.renderDuelTable(payload, 'b');
+      const out = { cats: {}, plo: [] };
+      for (const cat of ['one', 'two', 'four']) {
+        window.__revealInternals.pushBestFive(payload, 'b', cat);
+        for (const [pid, key] of [['a', 'me'], ['b', 'opp']]) {
+          for (const bi of [0, 1]) {
+            const best = payload.evals[pid][cat][bi].cards || [];
+            const expected = best.filter((c) => payload.boards[bi].includes(c)).sort();
+            const raised = [...document.querySelectorAll(
+              '#duelBoardCards-' + duel.oppId + '-' + key + '-' + bi + ' .playing-card.played')]
+              .map((n) => n.dataset.card).sort();
+            out.cats[cat + ':' + key + ':' + bi] = raised.join() === expected.join();
+            if (cat === 'four') {
+              const hole = payload.players.find((p) => p.id === pid).assignment.four;
+              out.plo.push({
+                fromHole: best.filter((c) => hole.includes(c)).length,
+                fromBoard: best.filter((c) => payload.boards[bi].includes(c)).length,
+                total: best.length
+              });
+            }
+          }
+        }
+      }
+      // hole cards that played, for the 2-card group
+      const holeRaised = [...document.querySelectorAll(
+        '#duelGroupCards-' + duel.oppId + '-me-two .flip.played')].length;
+      out.holeRaisedTwo = holeRaised;
+      out.holeTotalTwo = document.querySelectorAll(
+        '#duelGroupCards-' + duel.oppId + '-me-two .flip').length;
+      return out;
+    }, hr);
+
+    const pushChecks = Object.entries(pushes.cats);
+    assert(pushChecks.length === 12, 'the push is checked for 3 groups x 2 players x 2 boards');
+    const wrong = pushChecks.filter(([, ok]) => !ok).map(([k]) => k);
+    assert(wrong.length === 0,
+      'every raised board card is exactly the best five the server computed'
+        + (wrong.length ? ' — wrong for: ' + wrong.join(', ') : ''));
+
+    assert(pushes.plo.length === 4, 'the PLO group is checked on both boards for both players');
+    assert(pushes.plo.every((x) => x.total === 5),
+      'a best hand is always exactly five cards');
+    assert(pushes.plo.every((x) => x.fromHole === 2 && x.fromBoard === 3),
+      'a PLO hand always plays exactly 2 of its own cards and 3 from the board');
+
+    assert(pushes.holeRaisedTwo <= pushes.holeTotalTwo && pushes.holeTotalTwo === 2,
+      'the 2-card group holds two cards, and only the ones that played are raised');
+
     // --- a four-handed table: three duels, each with six comparisons ---
     const four = makeResults([
       mk('a', 'Alice', ['Ac'], ['As', 'Ah'], ['Ks', 'Kh', 'Kd', 'Kc']),

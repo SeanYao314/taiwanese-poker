@@ -1328,7 +1328,13 @@ select:focus { border-color: var(--felt); }
   transition: opacity .45s var(--ease), filter .45s var(--ease),
               background-color .3s var(--ease), box-shadow .3s var(--ease);
 }
-.duel-group-cards { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; }
+.duel-group-cards {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding-top: 11px;   /* headroom for the dealer's push */
+}
 .duel-made {
   font-size: .7rem;
   font-weight: 700;
@@ -1348,16 +1354,19 @@ select:focus { border-color: var(--felt); }
 .duel-group.folded { opacity: .4; filter: grayscale(.7); }
 .duel-group.monster.kept { box-shadow: inset 0 0 0 2px var(--accent); }
 
-/* the two runouts, down the middle */
+/* Each player's own view of the two runouts. Same cards both times — but the five you
+   PLAY out of them differ, which is the whole point of showing the board twice. */
 .duel-boards {
   display: flex;
   justify-content: center;
   gap: var(--s5);
   flex-wrap: wrap;
-  margin: var(--s3) 0;
-  padding: var(--s2) 0;
-  border-top: 1px solid rgba(255, 255, 255, .14);
-  border-bottom: 1px solid rgba(255, 255, 255, .14);
+  padding: 12px 0 5px;  /* headroom for the dealer's push */
+}
+.duel-split {
+  height: 1px;
+  background: rgba(255, 255, 255, .16);
+  margin: 2px 10%;
 }
 .duel-board { display: flex; align-items: center; gap: var(--s2); }
 .duel-board-label {
@@ -1366,7 +1375,34 @@ select:focus { border-color: var(--felt); }
   font-size: .72rem;
   letter-spacing: .08em;
 }
-.duel-board-cards { display: flex; gap: 4px; }
+.duel-board-cards { display: flex; gap: 4px; min-height: 58px; align-items: center; }
+
+/* ---------- the dealer's push ----------
+   The five cards that actually make a hand are nudged forward and lit, on the hole cards
+   and on that player's copy of the board, exactly the way a dealer separates the playing
+   five from the rest. Everything not in the hand stays put and dulls back. */
+.duel-board-cards .playing-card,
+.duel-group-cards .flip {
+  transition: transform .35s var(--ease), box-shadow .35s var(--ease), opacity .35s var(--ease);
+}
+.duel-board-cards .playing-card.played,
+.duel-group-cards .flip.played {
+  transform: translateY(-9px);
+  box-shadow: 0 10px 14px rgba(0, 0, 0, .3), 0 0 0 2px var(--accent);
+  border-radius: var(--r-sm);
+  z-index: 2;
+}
+/* once a group has been compared, the cards that did not play recede */
+.duel-group.compared .duel-group-cards .flip:not(.played),
+.duel-boards.compared .playing-card:not(.played) { opacity: .5; }
+
+.duel-group-cap {
+  font-size: .6rem;
+  font-weight: 800;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, .4);
+}
 
 /* per-group verdicts, under the columns they belong to */
 .duel-marks {
@@ -1382,13 +1418,6 @@ select:focus { border-color: var(--felt); }
   flex-direction: column;
   gap: 2px;
   justify-content: flex-start;
-}
-.duel-mark-label {
-  font-size: .64rem;
-  font-weight: 800;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, .45);
 }
 .duel-mark-result {
   font-size: .8rem;
@@ -1436,11 +1465,34 @@ select:focus { border-color: var(--felt); }
   border: 1px solid rgba(255, 255, 255, .22);
 }
 
-@media (max-width: 720px) {
-  .flip { width: 38px; height: 54px; }
+/* ---------- the felt on a narrow screen ----------
+   The table is the densest thing in the app: two hand rows, two board strips and a
+   verdict row, 34 cards in all. It cannot shrink by reflowing — a board that wraps mid-
+   runout stops reading as a board — so the cards themselves scale down and the two
+   runouts stack instead. */
+@media (max-width: 760px) {
+  .flip { width: 40px; height: 56px; }
+  .duel { padding: var(--s3); }
+  .duel-felt { padding: var(--s3) var(--s2) var(--s2); }
   .duel-hand-row, .duel-marks { gap: 4px; }
   .duel-boards { gap: var(--s3); }
   .duel-made { font-size: .6rem; }
+  .duel-group-cap { font-size: .54rem; }
+  .duel-head { flex-wrap: wrap; gap: var(--s2); }
+  .duel-score { font-size: 1rem; }
+}
+@media (max-width: 560px) {
+  .flip { width: 32px; height: 45px; }
+  .duel-board-cards .playing-card.small { width: 30px; height: 43px; font-size: .72rem; }
+  .duel-board-cards { min-height: 46px; gap: 3px; }
+  /* Board A over Board B rather than side by side — each stays a readable run of five. */
+  .duel-boards { flex-direction: column; align-items: center; gap: 6px; }
+  .duel-group-cards { gap: 3px; padding-top: 9px; }
+  .duel-mark-result { font-size: .68rem; }
+  .duel-made { font-size: .55rem; }
+  .duel-seat-name { font-size: .62rem; }
+  .duel-board-cards .playing-card.played,
+  .duel-group-cards .flip.played { transform: translateY(-6px); }
 }
 
 .duel-outcome {
@@ -1505,3 +1557,26 @@ select:focus { border-color: var(--felt); }
   .playing-card:hover,
   .playing-card.selected { transform: none; }
 }
+
+/* ---------- captions ----------
+   Small uppercase labels had accumulated independently all over the app — "REVEAL:",
+   "EV PRECISION", "Sort:", the seat names, the board letters, the group captions — at
+   four sizes (.6 / .68 / .72 / .78rem), two weights and five different letter-spacings.
+   They are one thing, so they get one treatment; only the scale varies, and only where
+   the space genuinely differs. */
+.caption,
+.pace-label,
+.sort-label,
+.precision-row > label,
+.duel-seat-name,
+.duel-board-label,
+.duel-group-cap,
+.duel-counter {
+  font-size: var(--cap-size, .7rem);
+  font-weight: 800;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.duel-group-cap { --cap-size: .6rem; }
+.duel-counter { --cap-size: .66rem; }
+.precision-row > label { --cap-size: .76rem; }

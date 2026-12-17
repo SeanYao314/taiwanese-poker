@@ -181,13 +181,20 @@
   }
 
   // ---------- card rendering ----------
+  const RANK_WORD = { A: 'Ace', K: 'King', Q: 'Queen', J: 'Jack', T: 'Ten' };
+  const SUIT_WORD = { s: 'spades', h: 'hearts', d: 'diamonds', c: 'clubs' };
+
   function cardEl(card, { size = 'normal', usedInBest = false } = {}) {
     const rank = card[0];
     const suit = card[1];
     const div = document.createElement('div');
     div.className = 'playing-card' + (size === 'small' ? ' small' : '') + ' ' + SUIT_CLASS[suit] + (usedInBest ? ' used-in-best' : '');
     div.dataset.card = card;
-    div.innerHTML = `<span class="rank">${rank}</span><span class="suit">${SUIT_SYMBOL[suit]}</span>`;
+    // Without this a card reads out as its two glyphs — "A" then a suit symbol a screen
+    // reader may skip entirely, which makes a hand unreadable.
+    div.setAttribute('role', 'img');
+    div.setAttribute('aria-label', (RANK_WORD[rank] || rank) + ' of ' + SUIT_WORD[suit]);
+    div.innerHTML = `<span class="rank" aria-hidden="true">${rank}</span><span class="suit" aria-hidden="true">${SUIT_SYMBOL[suit]}</span>`;
     return div;
   }
 
@@ -938,8 +945,9 @@
     return flip;
   }
 
-  // One player's three hand-groups, all face down to begin with.
-  function duelHandRow(r, playerId, oppId, key) {
+  // One player's three hand-groups. `faceDown` is how a duel starts; the opening sweat
+  // deals your own hand face up instead, because it is yours and you already know it.
+  function duelHandRow(r, playerId, oppId, key, opts = {}) {
     const player = r.players.find((p) => p.id === playerId);
     const row = document.createElement('div');
     row.className = 'duel-hand-row';
@@ -948,9 +956,21 @@
       group.className = 'duel-group';
       group.id = 'duelGroup-' + oppId + '-' + key + '-' + cat;
 
+      const label = document.createElement('div');
+      label.className = 'duel-group-cap';
+      label.textContent = SLOT_TITLES[cat].replace(' Hand', '');
+      group.appendChild(label);
+
       const cards = document.createElement('div');
       cards.className = 'duel-group-cards';
-      player.assignment[cat].forEach((c) => cards.appendChild(flipCardEl(c)));
+      cards.id = 'duelGroupCards-' + oppId + '-' + key + '-' + cat;
+      if (!opts.empty) {
+        player.assignment[cat].forEach((c) => {
+          const node = flipCardEl(c);
+          if (opts.faceUp) node.classList.add('is-up');
+          cards.appendChild(node);
+        });
+      }
       group.appendChild(cards);
 
       const made = document.createElement('div');
@@ -963,9 +983,35 @@
     return row;
   }
 
-  // The whole duel on one screen: them across the top, the two boards on the felt, you
-  // along the bottom. One duel is on screen at a time and the next one replaces it, so
-  // nothing scrolls and there is only ever one thing to look at.
+  // Each player gets their own view of the two runouts. The board is the same cards for
+  // both of you, but the five you PLAY out of it are not — so giving each side its own
+  // strip is what lets both best hands be pushed forward at once, the way a dealer lays
+  // them out, instead of fighting over one shared row of cards.
+  function duelBoardStrip(r, oppId, key, opts = {}) {
+    const strip = document.createElement('div');
+    strip.className = 'duel-boards';
+    strip.id = 'duelStrip-' + oppId + '-' + key;
+    [0, 1].forEach((bi) => {
+      const block = document.createElement('div');
+      block.className = 'duel-board';
+      block.dataset.board = String(bi);
+      const lbl = document.createElement('span');
+      lbl.className = 'duel-board-label';
+      lbl.textContent = bi === 0 ? 'A' : 'B';
+      block.appendChild(lbl);
+      const cards = document.createElement('div');
+      cards.className = 'duel-board-cards';
+      cards.id = 'duelBoardCards-' + oppId + '-' + key + '-' + bi;
+      if (!opts.empty) r.boards[bi].forEach((c) => cards.appendChild(cardEl(c, { size: 'small' })));
+      block.appendChild(cards);
+      strip.appendChild(block);
+    });
+    return strip;
+  }
+
+  // The whole duel on one screen: them across the top with their own board strip, yours
+  // below it, your hand in front. One duel is on screen at a time and the next replaces
+  // it, so nothing scrolls and there is only ever one thing to look at.
   function buildDuelTable(r, duel, idx, total) {
     const opp = r.players.find((p) => p.id === duel.oppId);
     const stage = el('duelStage');
@@ -994,45 +1040,32 @@
 
     const felt = document.createElement('div');
     felt.className = 'duel-felt';
+    felt.id = 'duelFelt-' + duel.oppId;
 
     const theirName = document.createElement('div');
     theirName.className = 'duel-seat-name';
     theirName.textContent = opp.name;
     felt.appendChild(theirName);
     felt.appendChild(duelHandRow(r, duel.oppId, duel.oppId, 'opp'));
+    felt.appendChild(duelBoardStrip(r, duel.oppId, 'opp'));
 
-    // the two runouts, down the middle of the table
-    const boards = document.createElement('div');
-    boards.className = 'duel-boards';
-    [0, 1].forEach((bi) => {
-      const bl = document.createElement('div');
-      bl.className = 'duel-board';
-      const lbl = document.createElement('span');
-      lbl.className = 'duel-board-label';
-      lbl.textContent = bi === 0 ? 'A' : 'B';
-      bl.appendChild(lbl);
-      const cards = document.createElement('div');
-      cards.className = 'duel-board-cards';
-      r.boards[bi].forEach((c) => cards.appendChild(cardEl(c, { size: 'small' })));
-      bl.appendChild(cards);
-      boards.appendChild(bl);
-    });
-    felt.appendChild(boards);
+    const split = document.createElement('div');
+    split.className = 'duel-split';
+    felt.appendChild(split);
 
+    felt.appendChild(duelBoardStrip(r, duel.oppId, 'me'));
     felt.appendChild(duelHandRow(r, state.playerId, duel.oppId, 'me'));
     const myName = document.createElement('div');
     myName.className = 'duel-seat-name';
     myName.textContent = 'You';
     felt.appendChild(myName);
 
-    // the three per-group verdicts, under the columns they belong to
     const marks = document.createElement('div');
     marks.className = 'duel-marks';
     DUEL_CATS.forEach((cat) => {
       const m = document.createElement('div');
       m.className = 'duel-mark';
       m.id = 'duelMark-' + duel.oppId + '-' + cat;
-      m.innerHTML = '<span class="duel-mark-label">' + SLOT_TITLES[cat].replace(' Hand', '') + '</span>';
       marks.appendChild(m);
     });
     felt.appendChild(marks);
@@ -1048,6 +1081,115 @@
     return panel;
   }
 
+  // The opening table: your own hand, dealt face up because it is yours, and the two
+  // runouts coming out a card at a time. Same felt the duels use, so the cut to duel 1
+  // feels like the same table rather than a different screen.
+  function buildSweatTable(r) {
+    const stage = el('duelStage');
+    stage.innerHTML = '';
+
+    const panel = document.createElement('div');
+    panel.className = 'duel card-reveal';
+
+    const head = document.createElement('div');
+    head.className = 'duel-head';
+    const counter = document.createElement('span');
+    counter.className = 'duel-counter';
+    counter.textContent = 'Showdown';
+    const title = document.createElement('span');
+    title.className = 'duel-title';
+    title.textContent = 'Your hand';
+    head.appendChild(counter);
+    head.appendChild(title);
+    panel.appendChild(head);
+
+    const felt = document.createElement('div');
+    felt.className = 'duel-felt';
+
+    const boards = document.createElement('div');
+    boards.className = 'duel-boards';
+    [0, 1].forEach((bi) => {
+      const block = document.createElement('div');
+      block.className = 'duel-board';
+      const lbl = document.createElement('span');
+      lbl.className = 'duel-board-label';
+      lbl.textContent = bi === 0 ? 'A' : 'B';
+      block.appendChild(lbl);
+      const cards = document.createElement('div');
+      cards.className = 'duel-board-cards';
+      cards.id = 'sweatBoardCards-' + bi;
+      block.appendChild(cards);
+      boards.appendChild(block);
+    });
+    felt.appendChild(boards);
+
+    const row = document.createElement('div');
+    row.className = 'duel-hand-row';
+    DUEL_CATS.forEach((cat) => {
+      const group = document.createElement('div');
+      group.className = 'duel-group';
+      const label = document.createElement('div');
+      label.className = 'duel-group-cap';
+      label.textContent = SLOT_TITLES[cat].replace(' Hand', '');
+      group.appendChild(label);
+      const cards = document.createElement('div');
+      cards.className = 'duel-group-cards';
+      cards.id = 'sweatGroupCards-' + cat;
+      group.appendChild(cards);
+      row.appendChild(group);
+    });
+    felt.appendChild(row);
+
+    const myName = document.createElement('div');
+    myName.className = 'duel-seat-name';
+    myName.textContent = 'You';
+    felt.appendChild(myName);
+
+    panel.appendChild(felt);
+    stage.appendChild(panel);
+  }
+
+  // Casino-style: the five cards that actually make each player's hand get pushed forward,
+  // on both the hole cards and that player's own copy of the board. The payload already
+  // carries the exact five (`evals[pid][cat][board].cards`), so this is a lookup rather
+  // than a re-solve — and for a PLO hand those five are always 2 hole + 3 board, because
+  // bestPLO() only ever builds a hand that way.
+  function pushBestFive(r, duel, cat) {
+    const felt = el('duelFelt-' + duel.oppId);
+    if (felt) {
+      felt.querySelectorAll('.played').forEach((n) => n.classList.remove('played'));
+      felt.querySelectorAll('.duel-boards.compared').forEach((n) => n.classList.remove('compared'));
+    }
+
+    [[state.playerId, 'me'], [duel.oppId, 'opp']].forEach(([pid, key]) => {
+      [0, 1].forEach((bi) => {
+        const used = new Set(r.evals[pid][cat][bi].cards || []);
+        const boardCards = el('duelBoardCards-' + duel.oppId + '-' + key + '-' + bi);
+        if (boardCards) {
+          boardCards.querySelectorAll('.playing-card').forEach((c) => {
+            if (used.has(c.dataset.card)) c.classList.add('played');
+          });
+        }
+      });
+      // A hole card is pushed up if it played on either runout; which board it played on
+      // is readable from that board's own raised cards just above it.
+      const union = new Set([
+        ...(r.evals[pid][cat][0].cards || []),
+        ...(r.evals[pid][cat][1].cards || [])
+      ]);
+      const groupCards = el('duelGroupCards-' + duel.oppId + '-' + key + '-' + cat);
+      if (groupCards) {
+        groupCards.querySelectorAll('.flip').forEach((f) => {
+          const card = f.querySelector('.playing-card');
+          if (card && union.has(card.dataset.card)) f.classList.add('played');
+        });
+        groupCards.parentElement.classList.add('compared');
+      }
+      const strip = el('duelStrip-' + duel.oppId + '-' + key);
+      if (strip) strip.classList.add('compared');
+    });
+  }
+
   // Step 1 of a hand-group: both players' cards turn face up, and each side shows what it
   // made on the two boards.
   const FLIP_MS = 500;        // must match the .flip-inner transition
@@ -1060,6 +1202,11 @@
       const t = setTimeout(() => { if (!revealCtx || !revealCtx.cancelled) fn(); }, ms);
       if (revealCtx) revealCtx.timers.push(t);
     };
+
+    // Once every card in the group is face up, the five that actually play get pushed
+    // forward on both sides at once.
+    const widest = Math.max(1, CAPACITY[cat]);
+    later(() => pushBestFive(r, duel, cat), (widest - 1) * FLIP_STAGGER_MS + FLIP_MS + 60);
 
     [[state.playerId, 'me'], [duel.oppId, 'opp']].forEach(([pid, key]) => {
       const group = el('duelGroup-' + duel.oppId + '-' + key + '-' + cat);
@@ -1175,6 +1322,55 @@
     const duels = duelsForViewer(r);
     const queue = [];
 
+    // ---- the sweat ----
+    // Before any comparison, you watch your own hand land and then the two runouts come
+    // out a card at a time. Cutting straight to "here is who won" skips the only part of
+    // a showdown that is actually tense.
+    queue.push({
+      delay: 350,
+      run: () => {
+        el('revealStatus').textContent = 'Your hand…';
+        buildSweatTable(r);
+      }
+    });
+    const mine = r.players.find((p) => p.id === state.playerId);
+    if (mine) {
+      DUEL_CATS.forEach((cat) => {
+        mine.assignment[cat].forEach((c) => {
+          queue.push({
+            delay: 190,
+            run: () => {
+              const box = el('sweatGroupCards-' + cat);
+              if (!box) return;
+              const node = flipCardEl(c);
+              node.classList.add('is-up');
+              box.appendChild(node);
+            }
+          });
+        });
+      });
+    }
+    [0, 1].forEach((bi) => {
+      queue.push({
+        delay: bi === 0 ? 650 : 450,
+        run: () => { el('revealStatus').textContent = 'Running ' + BOARD_LABEL[bi] + '…'; }
+      });
+      r.boards[bi].forEach((c) => {
+        queue.push({
+          delay: 340,
+          run: () => {
+            const box = el('sweatBoardCards-' + bi);
+            if (box) {
+              const node = cardEl(c, { size: 'small' });
+              node.classList.add('card-reveal');
+              box.appendChild(node);
+            }
+          }
+        });
+      });
+    });
+    queue.push({ delay: 900, run: () => { el('revealStatus').textContent = 'Both boards are out.'; } });
+
     duels.forEach((duel, i) => {
       const opp = r.players.find((p) => p.id === duel.oppId);
       const running = { mine: 0, theirs: 0 };
@@ -1187,7 +1383,8 @@
       });
       DUEL_CATS.forEach((cat) => {
         queue.push({ delay: 800, run: () => flipCategoryUp(r, duel, cat, myRevealState) });
-        queue.push({ delay: 1500, run: () => settleCategory(r, duel, cat, running) });
+        // a full second longer than the cards need, so there is time to read both hands
+        queue.push({ delay: 2500, run: () => settleCategory(r, duel, cat, running) });
       });
       queue.push({ delay: 900, run: () => settleDuel(r, duel) });
     });
@@ -3613,6 +3810,16 @@
     duelsForViewer: (r) => duelsForViewer(r),
     setViewer: (id) => { state.playerId = id; },
     lastResults: () => state.lastResults,
+    viewer: () => state.playerId,
+    // Render a duel table straight from a payload and push one group's best five, so the
+    // highlighting can be checked against the real hands without playing a live game.
+    renderDuelTable: (r, oppId) => {
+      const duel = buildDuel(r, oppId);
+      el('duelStage').classList.remove('hidden');
+      buildDuelTable(r, duel, 1, 1);
+      return duel;
+    },
+    pushBestFive: (r, oppId, cat) => pushBestFive(r, buildDuel(r, oppId), cat),
     DUEL_DOMINANT, MONSTER_CATEGORY
   };
 
