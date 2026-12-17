@@ -767,11 +767,15 @@
     const cellPoints = {};
     r.players.forEach((p) => { runningPoints[p.id] = 0; });
 
-    // Stage 0: show everyone's hole cards, split into their 1/2/4 slots — before either
-    // board is even shown, so you can feel out who has what to work with.
-    r.players.forEach((p) => {
-      queue.push({ delay: 450, run: () => appendPlayerSkeleton(r, p) });
-    });
+    // Stage 0: everyone's hole cards, split into their 1/2/4 slots, before either board is
+    // shown — so you can feel out who has what to work with.
+    //
+    // All at once, not seat by seat. Sequence in this reveal is supposed to MEAN something:
+    // a board runs out a card at a time because that is how a board runs out, and
+    // comparisons step because the dealer settles them one by one. These hands were locked
+    // in before the hand ended and arrive in a single payload, so dealing them onto the
+    // screen one after another dramatises something that never happened.
+    queue.push({ delay: 450, run: () => r.players.forEach((p) => appendPlayerSkeleton(r, p)) });
 
     // Stages 1-3, run once per board: reveal that board's cards, reveal what everyone
     // made on it, then step through that board's comparisons live with point swings
@@ -787,11 +791,16 @@
         queue.push({ delay: 220, run: () => appendBoardCard(boardIdx, c) });
       });
 
-      queue.push({ delay: 400, run: () => { el('revealStatus').textContent = `What's everyone making on ${label}?`; } });
-      r.players.forEach((p) => {
-        ['one', 'two', 'four'].forEach((cat) => {
-          queue.push({ delay: 180, run: () => revealPlayerBoardHand(r, p, cat, boardIdx) });
-        });
+      // The moment the last board card lands, every hand at the table is already decided —
+      // so what everyone made appears together rather than trickling out hand by hand.
+      queue.push({
+        delay: 400,
+        run: () => {
+          el('revealStatus').textContent = `What's everyone making on ${label}?`;
+          r.players.forEach((p) => {
+            ['one', 'two', 'four'].forEach((cat) => revealPlayerBoardHand(r, p, cat, boardIdx));
+          });
+        }
       });
 
       const nComp = Math.max(comparisonsForBoard.length, 1);
@@ -1180,6 +1189,15 @@
       const cards = document.createElement('div');
       cards.className = 'duel-group-cards';
       cards.id = 'sweatGroupCards-' + cat;
+      // Already arranged and locked, so it is simply on the table — face up, all at once.
+      const mine = r.players.find((p) => p.id === state.playerId);
+      if (mine) {
+        mine.assignment[cat].forEach((c) => {
+          const node = flipCardEl(c);
+          node.classList.add('is-up');
+          cards.appendChild(node);
+        });
+      }
       group.appendChild(cards);
       row.appendChild(group);
     });
@@ -1194,23 +1212,16 @@
     stage.appendChild(panel);
   }
 
-  const FLIP_MS = 500;        // must match the .flip-inner transition
-  const FLIP_STAGGER_MS = 70; // each card in a group turns a beat after the one before it
-
   // Step 1 of a hand-group: both players' cards turn face up. Nothing is named yet —
   // the two runouts are then compared one at a time.
-  function flipCategoryUp(r, duel, cat, revealCtx) {
-    const later = (fn, ms) => {
-      const t = setTimeout(() => { if (!revealCtx || !revealCtx.cancelled) fn(); }, ms);
-      if (revealCtx) revealCtx.timers.push(t);
-    };
+  function flipCategoryUp(r, duel, cat) {
     clearCategoryHighlights(duel);
     [[state.playerId, 'me'], [duel.oppId, 'opp']].forEach(([, key]) => {
       const group = el('duelGroup-' + duel.oppId + '-' + key + '-' + cat);
       if (!group) return;
       group.classList.add('active');
-      [...group.querySelectorAll('.flip')].forEach((f, i) =>
-        later(() => f.classList.add('is-up'), i * FLIP_STAGGER_MS));
+      // A player turns a hand over, not one card at a time — the whole group flips as one.
+      group.querySelectorAll('.flip').forEach((f) => f.classList.add('is-up'));
     });
   }
 
@@ -1312,33 +1323,18 @@
     const queue = [];
 
     // ---- the sweat ----
-    // Before any comparison, you watch your own hand land and then the two runouts come
-    // out a card at a time. Cutting straight to "here is who won" skips the only part of
-    // a showdown that is actually tense.
+    // Your hand is already arranged and locked, so it is simply on the table. The runouts
+    // have NOT happened yet, so they come out a card at a time — that is the part worth
+    // sweating, and the only part of this sequence that is really a sequence.
     queue.push({
       delay: 350,
       run: () => {
-        el('revealStatus').textContent = 'Your hand…';
+        // Your hand is already arranged — it is simply there, not dealt to you again.
+        // What has not happened yet is the runouts, and that is what you sweat.
+        el('revealStatus').textContent = 'Your hand is in. Running the boards…';
         buildSweatTable(r);
       }
     });
-    const mine = r.players.find((p) => p.id === state.playerId);
-    if (mine) {
-      DUEL_CATS.forEach((cat) => {
-        mine.assignment[cat].forEach((c) => {
-          queue.push({
-            delay: 190,
-            run: () => {
-              const box = el('sweatGroupCards-' + cat);
-              if (!box) return;
-              const node = flipCardEl(c);
-              node.classList.add('is-up');
-              box.appendChild(node);
-            }
-          });
-        });
-      });
-    }
     [0, 1].forEach((bi) => {
       queue.push({
         delay: bi === 0 ? 650 : 450,
@@ -1371,7 +1367,7 @@
         }
       });
       DUEL_CATS.forEach((cat) => {
-        queue.push({ delay: 800, run: () => flipCategoryUp(r, duel, cat, myRevealState) });
+        queue.push({ delay: 800, run: () => flipCategoryUp(r, duel, cat) });
         // Board A, then Board B half a second later — comparing both at once gave you two
         // results to read in the same instant and no sense of which came from where.
         queue.push({ delay: 950, run: () => revealBoard(r, duel, cat, 0) });
@@ -3813,6 +3809,7 @@
       return duel;
     },
     revealBoard: (r, oppId, cat, bi) => revealBoard(r, buildDuel(r, oppId), cat, bi),
+    flipCategoryUp: (r, oppId, cat) => flipCategoryUp(r, buildDuel(r, oppId), cat),
     DUEL_DOMINANT, MONSTER_CATEGORY
   };
 

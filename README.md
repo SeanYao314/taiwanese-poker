@@ -48,7 +48,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 251 assertions across the nine suites. The first four have no dependencies at all
+That's 253 assertions across the nine suites. The first four have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -65,6 +65,27 @@ server; if playwright isn't installed they skip themselves rather than failing.
 Rooms and scores live in server memory only — restarting the server clears everything. That's fine for a casual game night; see below if you want persistence.
 
 Cards render with a **4-color deck** (♠ black, ♥ red, ♦ blue, ♣ green) so all four suits are easy to tell apart at a glance — colors are defined in `public/style.css` (`--suit-spade`/`--suit-heart`/`--suit-diamond`/`--suit-club`) if you'd rather use the traditional red/black 2-color scheme.
+
+### When something is revealed one card at a time
+
+A reveal animates in sequence to say *this happened in sequence*. Both paces used to break
+that promise: every player's locked hand arrived on screen seat by seat, what each of them
+made trickled out hand by hand, and in slow mode your own arranged hand was dealt back to
+you a card at a time. None of that is a sequence — those hands were committed before the
+hand ended and arrive in a single payload — so the animation was dramatising something that
+never happened.
+
+Sequence is now reserved for the things that genuinely are one:
+
+| shown one at a time | shown all at once |
+|---|---|
+| a board running out, card by card | every player's hole cards, which were locked in already |
+| the two runouts, A then B | what each player made once a board is down — decided the instant the last card lands |
+| comparisons being settled, group by group | a hand turning face up, which turns as one hand |
+
+`tests/duel_reveal.test.js` pins the distinction: it asserts a group turns over whole — all
+four cards of a PLO hand at once, where a stagger would be most visible — while the runout
+in the opening sweat still deals a card at a time.
 
 ### Showdown pace: Fast or Slow
 
@@ -93,9 +114,10 @@ shows exactly that, as a showdown on a table rather than a page of numbers.
 One duel is on screen at a time and the next one **replaces** it, so nothing scrolls and
 there is only ever one thing to look at.
 
-It opens with a sweat rather than a verdict. Your own seven cards land one at a time — face
-up, since they're yours — and then the two runouts come out a card at a time. Only once
-both boards are down does it cut to the duels.
+It opens with a sweat rather than a verdict. Your own hand is simply on the table, face up
+and already arranged — it was locked in before the hand ended, so it isn't dealt to you
+again. What hasn't happened yet is the runouts, and those come out a card at a time. Only
+once both boards are down does it cut to the duels.
 
 The table is laid out the way you'd sit at it: your opponent across from you, **one copy
 of each runout** down the middle the way a real table has one board, and your own hand in

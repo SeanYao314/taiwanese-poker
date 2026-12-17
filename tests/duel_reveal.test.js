@@ -311,6 +311,32 @@ const DOMINANT = {
     assert(fourInfo.rows.every((n) => n === 6), 'each duel holds all six comparisons (3 hands x 2 boards)');
     assert(fourInfo.sum === four.pointsThisHand.a, 'the three duels still reconcile with the scoreboard');
 
+    // --- sequence has to mean something ---
+    // A board runs out a card at a time because that is how a board runs out. A hand that
+    // was locked in before the hand ended did not arrive one card at a time, so it must
+    // not be animated as if it did. These two assertions pin the distinction.
+    const unit = await page.evaluate((payload) => {
+      window.__revealInternals.setViewer('a');
+      const duel = window.__revealInternals.renderDuelTable(payload, 'b');
+      const out = {};
+      for (const cat of ['one', 'two', 'four']) {
+        window.__revealInternals.flipCategoryUp(payload, 'b', cat);
+        for (const key of ['me', 'opp']) {
+          const sel = '#duelGroupCards-' + duel.oppId + '-' + key + '-' + cat + ' .flip';
+          const all = document.querySelectorAll(sel).length;
+          const up = document.querySelectorAll(sel + '.is-up').length;
+          out[cat + ':' + key] = { all, up };
+        }
+      }
+      return out;
+    }, hr);
+    const partial = Object.entries(unit).filter(([, v]) => v.up !== v.all || v.all === 0);
+    assert(partial.length === 0,
+      'turning a hand over turns the WHOLE hand over in one go, not card by card'
+        + (partial.length ? ' — partial for: ' + partial.map(([k]) => k).join(', ') : ''));
+    assert(unit['four:me'].all === 4 && unit['four:opp'].all === 4,
+      'including the 4-card PLO hand, where a stagger would be most visible');
+
     // --- the preference is per-player and sticks ---
     // The control lives on the results screen, which is hidden on the landing page, so
     // this drives the real click handler directly rather than a user-visible click.
