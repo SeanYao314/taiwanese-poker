@@ -191,11 +191,41 @@
     return div;
   }
 
+  // Three screens arrange a hand — the live game, Practice's Explore, and the drills — and
+  // each one draws the same three slots. These two helpers keep them behaving identically.
+
+  // An empty slot used to be a large dashed box with nothing in it, so "how many cards go
+  // here?" lived only in the heading. Ghost outlines make the capacity visible: one, two
+  // and four card-shaped gaps you can count without reading.
+  function fillSlotGhosts(container, placed, capacity) {
+    for (let i = placed; i < capacity; i++) {
+      const ghost = document.createElement('div');
+      ghost.className = 'card-ghost';
+      container.appendChild(ghost);
+    }
+  }
+
+  // With a card selected, mark the slots that can actually take it. Without this the only
+  // feedback was :hover, which says "this is a slot", not "this one has room".
+  function markDropTargets(rootId, assignment, hasSelection, capacity) {
+    const root = el(rootId);
+    if (!root) return;
+    root.querySelectorAll('.slot').forEach((slotDiv) => {
+      // The live game and Practice mark their slots data-slot; the drills use data-rslot.
+      const slot = slotDiv.dataset.slot || slotDiv.dataset.rslot;
+      if (!slot || !assignment[slot]) return;
+      const cap = (capacity || CAPACITY)[slot];
+      const full = assignment[slot].length >= cap;
+      slotDiv.classList.toggle('is-full', full);
+      slotDiv.classList.toggle('can-drop', !!hasSelection && !full);
+    });
+  }
+
   function cardRow(cards, opts = {}) {
     const wrap = document.createElement('div');
-    wrap.style.display = 'flex';
-    wrap.style.gap = '4px';
-    wrap.style.flexWrap = 'wrap';
+    // Styled by the .card-row rule rather than inline: an inline display beats every
+    // selector, which makes a row of cards impossible to hide or re-flow from CSS.
+    wrap.className = 'card-row';
     cards.forEach((c) => wrap.appendChild(cardEl(c, opts)));
     return wrap;
   }
@@ -449,7 +479,9 @@
         }
         container.appendChild(cardNode);
       });
+      fillSlotGhosts(container, state.assignment[slot].length, cap[slot]);
     });
+    markDropTargets('gameSlots', state.assignment, !disabled && !!state.selectedCard, cap);
 
     const tray = el('tray');
     tray.innerHTML = '';
@@ -585,6 +617,43 @@
   const RESULTS_TARGET_MS = 15000;
   let revealState = null; // { timers: [], cancelled: false }
 
+  // How this player wants the showdown paced. It's a local preference, not a room setting:
+  // the results payload is already complete and identical for everyone, so two players at
+  // the same table can watch it at different speeds without desyncing anything. The host's
+  // "Deal Next Hand" still moves everyone on together, exactly as before.
+  //
+  //   fast — the original board-by-board sweat, with your own hand in the main column
+  //   slow — your duels one at a time: you versus each opponent, all six comparisons,
+  //          then the loser's hand dims and a big enough win gets a flourish
+  const REVEAL_PACE_KEY = 'taiwanese-poker-reveal-pace';
+  let revealPace = 'fast';
+  try {
+    const saved = localStorage.getItem(REVEAL_PACE_KEY);
+    if (saved === 'slow' || saved === 'fast') revealPace = saved;
+  } catch (e) { /* private mode — just use the default */ }
+
+  function renderPaceUi() {
+    document.querySelectorAll('#paceRow .pace-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pace === revealPace);
+    });
+  }
+  renderPaceUi();
+
+  document.querySelectorAll('#paceRow .pace-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (revealPace === btn.dataset.pace) return;
+      revealPace = btn.dataset.pace;
+      try { localStorage.setItem(REVEAL_PACE_KEY, revealPace); } catch (e) { /* ignore */ }
+      renderPaceUi();
+      // Switching mid-showdown replays this hand at the new pace rather than making you
+      // wait for the next one — which is also how most people will discover the setting.
+      if (state.lastResults && !el('screen-results').classList.contains('hidden')) {
+        clearRevealTimers();
+        startResultsReveal(state.lastResults);
+      }
+    });
+  });
+
   function handleResults(results) {
     state.lastResults = results;
     hide('screen-game'); hide('screen-lobby');
@@ -615,29 +684,76 @@
   }
 
   function startResultsReveal(r) {
-    clearRevealTimers();
-    revealState = { timers: [], cancelled: false };
-    const myRevealState = revealState;
-    revealInProgress = true;
+    if (revealPace === 'slow') { startSlowReveal(r); return; }
+    startFastReveal(r);
+  }
 
+  // Wipe the results screen back to empty. Both paces start here, so switching pace
+  // mid-hand can simply re-run from scratch.
+  function resetResultsScreen(r) {
     el('resultsHandNumber').textContent = r.handNumber;
     hide('homerunBanner');
     el('homerunBanner').innerHTML = '';
     el('homerunBanner').classList.remove('reveal');
     el('boardsRow').innerHTML = '';
-    el('resultsPlayers').innerHTML = '';
+    el('duelStage').innerHTML = '';
+    el('duelStage').classList.add('hidden');
+    clearResultsPlayers();
     el('scoreboard').innerHTML = '';
     el('scoreboard').classList.remove('card-reveal');
     el('comparisonLog').innerHTML = '';
     const logDetails = el('comparisonLog').closest('details');
     if (logDetails) logDetails.open = true;
     hide('btnNextHand');
+  }
+
+  function nameMapFor(r) {
+    const nameById = {};
+    r.players.forEach((p) => (nameById[p.id] = p.name));
+    return nameById;
+  }
+
+  // The per-player detail boxes, fully revealed, with every point badge settled. This is
+  // where the fast reveal ends up naturally; slow mode renders it in one go at the end so
+  // both paces finish on the same screen.
+  function renderFullDetail(r) {
+    const nameById = nameMapFor(r);
+    el('boardsRow').innerHTML = '';
+    clearResultsPlayers();
+    el('comparisonLog').innerHTML = '';
+
+    r.players.forEach((p) => appendPlayerSkeleton(r, p));
+
+    const cellPoints = {};
+    [0, 1].forEach((boardIdx) => {
+      ensureBoardBlock(boardIdx, BOARD_LABEL[boardIdx]);
+      r.boards[boardIdx].forEach((c) => appendBoardCard(boardIdx, c));
+      r.players.forEach((p) => {
+        DUEL_CATS.forEach((cat) => revealPlayerBoardHand(r, p, cat, boardIdx));
+      });
+      r.comparisons.filter((c) => c.boardIndex === boardIdx).forEach((c) => {
+        appendComparisonLine(c, nameById);
+        if (c.winner) {
+          const loser = c.winner === c.playerA ? c.playerB : c.playerA;
+          bumpCellPoints(cellPoints, c.winner, c.category, c.boardIndex, c.points);
+          bumpCellPoints(cellPoints, loser, c.category, c.boardIndex, -c.points);
+        }
+      });
+    });
+  }
+
+  function startFastReveal(r) {
+    clearRevealTimers();
+    revealState = { timers: [], cancelled: false };
+    const myRevealState = revealState;
+    revealInProgress = true;
+
+    resetResultsScreen(r);
     show('btnSkipReveal');
     el('revealStatus').textContent = 'Hands are in…';
     show('revealStatus');
 
-    const nameById = {};
-    r.players.forEach((p) => (nameById[p.id] = p.name));
+    const nameById = nameMapFor(r);
 
     const queue = [];
     const runningPoints = {};
@@ -710,6 +826,294 @@
     const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
     queue.push({ delay: 500, run: () => { if (hasHomerun) showHomerunBanner(r, nameById); } });
     queue.push({ delay: hasHomerun ? 900 : 200, run: () => finishReveal(r) });
+
+    runQueue(myRevealState, queue);
+  }
+
+  // ---------- slow reveal: your duels, one at a time ----------
+  // Scoring in this game is pairwise — you play a separate 6-comparison match against each
+  // opponent (3 hands x 2 boards), and your score for the hand is the sum of those matches.
+  // The fast reveal walks the table board by board, which is efficient but blurs that
+  // structure. Slow mode shows it directly: one opponent at a time, all six comparisons,
+  // then a verdict. You only watch the duels you're actually in.
+
+  const DUEL_CATS = ['one', 'two', 'four'];
+  const BOARD_LABEL = ['Board A', 'Board B'];
+  const DUEL_MATCH_TOTAL = 12;      // 1 + 2 + 3 points, on each of two boards
+  const DUEL_DOMINANT = 8;          // net swing that counts as a wide-margin win
+  const MONSTER_CATEGORY = 7;       // score[0]: 7 = Quads, 8 = Straight Flush
+
+  // Pull one pairing out of the full results payload.
+  function buildDuel(r, oppId) {
+    const me = state.playerId;
+    const isOurs = (c) => (c.playerA === me && c.playerB === oppId)
+      || (c.playerA === oppId && c.playerB === me);
+    const comps = r.comparisons.filter(isOurs).slice().sort((a, b) =>
+      a.boardIndex - b.boardIndex || DUEL_CATS.indexOf(a.category) - DUEL_CATS.indexOf(b.category));
+
+    let mine = 0;
+    let theirs = 0;
+    comps.forEach((c) => {
+      if (c.winner === me) mine += c.points;
+      else if (c.winner === oppId) theirs += c.points;
+    });
+
+    const homerun = (r.homeruns || []).find(isOurs) || null;
+
+    // A board sweep is all three hands on one board going the same way. It isn't a scoring
+    // rule — only the full 6-for-6 sweep pays a bonus — but it's the moment worth watching.
+    let sweepBoard = null;
+    let sweepWinner = null;
+    [0, 1].forEach((bi) => {
+      const onBoard = comps.filter((c) => c.boardIndex === bi);
+      if (onBoard.length === 3 && onBoard[0].winner && onBoard.every((c) => c.winner === onBoard[0].winner)) {
+        sweepBoard = bi;
+        sweepWinner = onBoard[0].winner;
+      }
+    });
+
+    const net = mine - theirs;
+    const winner = net > 0 ? me : net < 0 ? oppId : null;
+
+    // Strongest flourish wins — a homerun is already a board sweep and already dominant.
+    let effect = null;
+    if (homerun) effect = { tier: 'homerun', label: '⚾ HOMERUN', note: 'all six comparisons — the match total doubles', who: homerun.winner };
+    else if (sweepBoard !== null) effect = { tier: 'sweep', label: '🧹 BOARD SWEEP', note: 'all three hands on ' + BOARD_LABEL[sweepBoard], who: sweepWinner };
+    else if (Math.abs(net) >= DUEL_DOMINANT) effect = { tier: 'dominant', label: '💥 DOMINANT', note: Math.abs(net) + ' of ' + DUEL_MATCH_TOTAL + ' points', who: winner };
+
+    return { oppId, comps, mine, theirs, net, winner, homerun, effect };
+  }
+
+  function duelsForViewer(r) {
+    return r.players
+      .filter((p) => p.id !== state.playerId)
+      .map((p) => buildDuel(r, p.id))
+      .filter((d) => d.comps.length > 0);
+  }
+
+  // One side's hole cards, split into the three hands. Each row gets an id so the
+  // comparison steps can mark which hand just won or lost.
+  function duelSide(r, playerId, label, key, oppId) {
+    const side = document.createElement('div');
+    side.className = 'duel-side';
+    side.id = 'duelSide-' + oppId + '-' + key;
+
+    const head = document.createElement('div');
+    head.className = 'duel-side-head';
+    head.textContent = label;
+    side.appendChild(head);
+
+    const player = r.players.find((p) => p.id === playerId);
+    DUEL_CATS.forEach((cat) => {
+      const row = document.createElement('div');
+      row.className = 'duel-hand';
+      row.id = 'duelHand-' + oppId + '-' + key + '-' + cat;
+      const lbl = document.createElement('span');
+      lbl.className = 'duel-hand-label';
+      lbl.textContent = SLOT_TITLES[cat];
+      row.appendChild(lbl);
+      row.appendChild(cardRow(player.assignment[cat], { size: 'small' }));
+      side.appendChild(row);
+    });
+    return side;
+  }
+
+  function buildDuelPanel(r, duel, idx, total) {
+    const opp = r.players.find((p) => p.id === duel.oppId);
+    const panel = document.createElement('div');
+    panel.className = 'duel card-reveal';
+    panel.id = 'duel-' + duel.oppId;
+
+    const head = document.createElement('div');
+    head.className = 'duel-head';
+    const counter = document.createElement('span');
+    counter.className = 'duel-counter';
+    counter.textContent = 'Duel ' + idx + ' of ' + total;
+    const title = document.createElement('span');
+    title.className = 'duel-title';
+    title.textContent = 'You vs ' + opp.name;
+    const score = document.createElement('span');
+    score.className = 'duel-score';
+    score.id = 'duelScore-' + duel.oppId;
+    score.textContent = '0 – 0';
+    head.appendChild(counter);
+    head.appendChild(title);
+    head.appendChild(score);
+    panel.appendChild(head);
+
+    const sides = document.createElement('div');
+    sides.className = 'duel-sides';
+    sides.appendChild(duelSide(r, state.playerId, 'You', 'me', duel.oppId));
+    const vs = document.createElement('div');
+    vs.className = 'duel-vs';
+    vs.textContent = 'vs';
+    sides.appendChild(vs);
+    sides.appendChild(duelSide(r, duel.oppId, opp.name, 'opp', duel.oppId));
+    panel.appendChild(sides);
+
+    const rows = document.createElement('div');
+    rows.className = 'duel-rows';
+    rows.id = 'duelRows-' + duel.oppId;
+    panel.appendChild(rows);
+
+    const outcome = document.createElement('div');
+    outcome.className = 'duel-outcome hidden';
+    outcome.id = 'duelOutcome-' + duel.oppId;
+    panel.appendChild(outcome);
+
+    el('duelStage').appendChild(panel);
+    return panel;
+  }
+
+  // One comparison: what each side made, who took it, and the running duel score.
+  function addDuelRow(r, duel, comp, running) {
+    const me = state.playerId;
+    const mineEval = r.evals[me][comp.category][comp.boardIndex];
+    const theirsEval = r.evals[duel.oppId][comp.category][comp.boardIndex];
+    const iWon = comp.winner === me;
+    const theyWon = comp.winner === duel.oppId;
+
+    if (iWon) running.mine += comp.points;
+    else if (theyWon) running.theirs += comp.points;
+
+    const row = document.createElement('div');
+    row.className = 'duel-row ' + (iWon ? 'won' : theyWon ? 'lost' : 'tied');
+
+    const where = document.createElement('span');
+    where.className = 'dr-where';
+    where.textContent = (comp.boardIndex === 0 ? 'A' : 'B') + ' · ' + SLOT_TITLES[comp.category].replace(' Hand', '');
+    row.appendChild(where);
+
+    const mineCell = document.createElement('span');
+    mineCell.className = 'dr-hand dr-mine' + (iWon ? ' dr-win' : '');
+    mineCell.textContent = mineEval.category;
+    row.appendChild(mineCell);
+
+    const pts = document.createElement('span');
+    pts.className = 'dr-pts ' + (iWon ? 'pos' : theyWon ? 'neg' : 'even');
+    pts.textContent = iWon ? '+' + comp.points : theyWon ? '-' + comp.points : 'tie';
+    row.appendChild(pts);
+
+    const theirsCell = document.createElement('span');
+    theirsCell.className = 'dr-hand dr-theirs' + (theyWon ? ' dr-win' : '');
+    theirsCell.textContent = theirsEval.category;
+    row.appendChild(theirsCell);
+
+    el('duelRows-' + duel.oppId).appendChild(row);
+
+    const scoreEl = el('duelScore-' + duel.oppId);
+    if (scoreEl) {
+      scoreEl.textContent = running.mine + ' – ' + running.theirs;
+      scoreEl.className = 'duel-score ' + (running.mine > running.theirs ? 'pos'
+        : running.mine < running.theirs ? 'neg' : '');
+    }
+
+    // A rare hand is worth calling out on its own, whoever made it and whatever the
+    // duel's margin ends up being.
+    [[mineEval, 'me', iWon], [theirsEval, 'opp', theyWon]].forEach(([ev, key, won]) => {
+      if (!ev.score || ev.score[0] < MONSTER_CATEGORY) return;
+      const hand = el('duelHand-' + duel.oppId + '-' + key + '-' + comp.category);
+      if (!hand || hand.querySelector('.duel-monster')) return;
+      const tag = document.createElement('span');
+      tag.className = 'duel-monster' + (won ? ' is-win' : '');
+      tag.textContent = '🔥 ' + ev.category.toUpperCase();
+      hand.appendChild(tag);
+      hand.classList.add('monster');
+    });
+  }
+
+  // End of a duel: the verdict, the loser's hand dimmed, and a flourish if it was big.
+  function settleDuel(r, duel, opts = {}) {
+    const me = state.playerId;
+    const opp = r.players.find((p) => p.id === duel.oppId);
+    const loserKey = duel.winner === me ? 'opp' : duel.winner === duel.oppId ? 'me' : null;
+    if (loserKey) {
+      const side = el('duelSide-' + duel.oppId + '-' + loserKey);
+      if (side) side.classList.add('duel-lost');
+      const winSide = el('duelSide-' + duel.oppId + '-' + (loserKey === 'me' ? 'opp' : 'me'));
+      if (winSide) winSide.classList.add('duel-won');
+    }
+
+    const box = el('duelOutcome-' + duel.oppId);
+    if (!box) return;
+    box.innerHTML = '';
+    box.classList.remove('hidden');
+
+    const verdict = document.createElement('span');
+    verdict.className = 'duel-verdict ' + (duel.net > 0 ? 'pos' : duel.net < 0 ? 'neg' : 'even');
+    // The margin reads better as a magnitude than as a signed number: "beat you by 6",
+    // not "beat you -6". A homerun says what the doubling actually came to.
+    const margin = Math.abs(duel.net);
+    const swing = Math.abs(duel.homerun ? duel.net * 2 : duel.net);
+    verdict.textContent = duel.net === 0
+      ? 'Dead even — no points either way'
+      : (duel.net > 0 ? 'You beat ' + opp.name : opp.name + ' beat you') + ' by ' + margin
+        + (duel.homerun ? ' — doubled to ' + swing : '');
+    box.appendChild(verdict);
+
+    if (duel.effect) {
+      const badge = document.createElement('span');
+      const mine = duel.effect.who === me;
+      badge.className = 'duel-effect tier-' + duel.effect.tier + (mine ? ' mine' : ' theirs');
+      badge.textContent = duel.effect.label + ' · ' + duel.effect.note;
+      box.appendChild(badge);
+      if (!opts.silent) {
+        const panel = el('duel-' + duel.oppId);
+        if (panel) panel.classList.add('flourish', 'flourish-' + duel.effect.tier);
+        if (duel.effect.tier === 'homerun' && mine) playHomerunSound();
+        else if (mine) playWinSound();
+      }
+    }
+  }
+
+  function startSlowReveal(r) {
+    clearRevealTimers();
+    revealState = { timers: [], cancelled: false };
+    const myRevealState = revealState;
+    revealInProgress = true;
+
+    resetResultsScreen(r);
+    el('duelStage').classList.remove('hidden');
+    show('btnSkipReveal');
+    el('revealStatus').textContent = 'Hands are in…';
+    show('revealStatus');
+
+    const duels = duelsForViewer(r);
+    const queue = [];
+
+    // Both boards up front: a duel spans them, so you want them on screen before any
+    // comparison is made rather than discovering Board B halfway through.
+    [0, 1].forEach((bi) => {
+      queue.push({
+        delay: bi === 0 ? 450 : 350,
+        run: () => { el('revealStatus').textContent = 'Revealing ' + BOARD_LABEL[bi] + '…'; ensureBoardBlock(bi, BOARD_LABEL[bi]); }
+      });
+      r.boards[bi].forEach((c) => queue.push({ delay: 180, run: () => appendBoardCard(bi, c) }));
+    });
+
+    duels.forEach((duel, i) => {
+      const opp = r.players.find((p) => p.id === duel.oppId);
+      const running = { mine: 0, theirs: 0 };
+      queue.push({
+        delay: 700,
+        run: () => {
+          el('revealStatus').textContent = 'You vs ' + opp.name + ' — duel ' + (i + 1) + ' of ' + duels.length;
+          buildDuelPanel(r, duel, i + 1, duels.length);
+          const panel = el('duel-' + duel.oppId);
+          if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+      duel.comps.forEach((comp) => {
+        queue.push({ delay: 620, run: () => addDuelRow(r, duel, comp, running) });
+      });
+      queue.push({ delay: 700, run: () => settleDuel(r, duel) });
+      queue.push({ delay: duel.effect ? 1100 : 450, run: () => {} });
+    });
+
+    queue.push({ delay: 500, run: () => { el('revealStatus').textContent = 'Tallying final results…'; } });
+    const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
+    queue.push({ delay: 400, run: () => { renderFullDetail(r); if (hasHomerun) showHomerunBanner(r, nameMapFor(r)); } });
+    queue.push({ delay: hasHomerun ? 900 : 250, run: () => finishReveal(r) });
 
     runQueue(myRevealState, queue);
   }
@@ -796,7 +1200,23 @@
       box.appendChild(row);
     });
 
-    el('resultsPlayers').appendChild(box);
+    // Your own hand gets the main column; everyone else goes in the side column. Same
+    // markup either way — only which container it lands in changes.
+    if (p.id === state.playerId) {
+      box.classList.add('is-you');
+      el('resultsMine').appendChild(box);
+    } else {
+      el('resultsOthers').appendChild(box);
+    }
+  }
+
+  function clearResultsPlayers() {
+    el('resultsMine').innerHTML = '';
+    el('resultsOthers').innerHTML = '';
+    // With no "you" at the table (a stale id would do it) the focus layout has nothing to
+    // focus, so fall back to a single plain column.
+    const hasYou = !!(state.lastResults && state.lastResults.players.some((p) => p.id === state.playerId));
+    el('resultsPlayers').classList.toggle('focus-layout', hasYou);
   }
 
   // Stage 2: fill in what a player made in one category on one board, once that
@@ -923,36 +1343,24 @@
   }
 
   function fastForwardResults(r) {
-    const nameById = {};
-    r.players.forEach((p) => (nameById[p.id] = p.name));
-
-    el('boardsRow').innerHTML = '';
-    el('resultsPlayers').innerHTML = '';
-    el('comparisonLog').innerHTML = '';
-
-    r.players.forEach((p) => appendPlayerSkeleton(r, p));
-
-    const cellPoints = {};
-    [0, 1].forEach((boardIdx) => {
-      const label = boardIdx === 0 ? 'Board A' : 'Board B';
-      ensureBoardBlock(boardIdx, label);
-      r.boards[boardIdx].forEach((c) => appendBoardCard(boardIdx, c));
-      r.players.forEach((p) => {
-        ['one', 'two', 'four'].forEach((cat) => revealPlayerBoardHand(r, p, cat, boardIdx));
+    // Skipping mid-duel shouldn't leave half-played duels on screen: finish them all
+    // instantly (silently — no sounds or animations for a skip), then show the detail.
+    if (revealPace === 'slow') {
+      const stage = el('duelStage');
+      stage.innerHTML = '';
+      stage.classList.remove('hidden');
+      const duels = duelsForViewer(r);
+      duels.forEach((duel, i) => {
+        buildDuelPanel(r, duel, i + 1, duels.length);
+        const running = { mine: 0, theirs: 0 };
+        duel.comps.forEach((comp) => addDuelRow(r, duel, comp, running));
+        settleDuel(r, duel, { silent: true });
       });
-      r.comparisons.filter((c) => c.boardIndex === boardIdx).forEach((c) => {
-        appendComparisonLine(c, nameById);
-        if (c.winner) {
-          const loser = c.winner === c.playerA ? c.playerB : c.playerA;
-          bumpCellPoints(cellPoints, c.winner, c.category, c.boardIndex, c.points);
-          bumpCellPoints(cellPoints, loser, c.category, c.boardIndex, -c.points);
-        }
-      });
-    });
+    }
 
+    renderFullDetail(r);
     const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
-    if (hasHomerun) showHomerunBanner(r, nameById); else hide('homerunBanner');
-
+    if (hasHomerun) showHomerunBanner(r, nameMapFor(r)); else hide('homerunBanner');
     finishReveal(r);
   }
 
@@ -1126,7 +1534,9 @@
         });
         container.appendChild(cardNode);
       });
+      fillSlotGhosts(container, practice.assignment[slot].length, CAPACITY[slot]);
     });
+    markDropTargets('practiceSlots', practice.assignment, !!practice.selectedCard);
 
     const tray = el('pTray');
     tray.innerHTML = '';
@@ -2474,7 +2884,9 @@
         }
         container.appendChild(node);
       });
+      fillSlotGhosts(container, quiz.assignment[slot].length, CAPACITY[slot]);
     });
+    markDropTargets('rapidSlots', quiz.assignment, !quiz.answered && !!quiz.selected);
 
     const tray = el('rTray');
     tray.innerHTML = '';
@@ -3113,6 +3525,16 @@
       renderRapidDrill();
     }
   });
+
+  // Exposed for tests/duel_reveal.test.js. A duel's net swing has to reconcile exactly with
+  // the server's own pointsThisHand, and the flourish tiers fire on hands too rare to wait
+  // for in a live game, so both need to be checkable without playing thousands of hands.
+  window.__revealInternals = {
+    buildDuel: (r, oppId) => buildDuel(r, oppId),
+    duelsForViewer: (r) => duelsForViewer(r),
+    setViewer: (id) => { state.playerId = id; },
+    DUEL_DOMINANT, MONSTER_CATEGORY
+  };
 
   // Exposed for the equivalence test. The delta tables are an optimization over the plain
   // per-trial scorer below them, so a test has to be able to prove the two agree exactly.

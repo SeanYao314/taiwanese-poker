@@ -41,14 +41,15 @@ node tests/poker.test.js          # dependency-free: evaluator + scoring engine
 node tests/eval5i.test.js         # dependency-free: all 2,598,960 hands, both evaluators
 node tests/bot.test.js            # dependency-free: GTO bot split quality
 node tests/bots_api.test.js       # dependency-free: bot seats over real HTTP + SSE
+node tests/duel_reveal.test.js    # slow showdown: duel maths + flourish tiers (Chromium)
 node tests/practice_ui.test.js    # drives the practice drills in real Chromium (needs playwright)
 node tests/precision_ui.test.js   # EV precision presets + delta-table equivalence (Chromium)
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 184 assertions across the seven suites. The first four have no dependencies at all
+That's 206 assertions across the eight suites. The first four have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
-The three UI tests need `playwright` with a Chromium available and also start/stop their own
+The four UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
 
 ## How the game works
@@ -57,12 +58,71 @@ server; if playwright isn't installed they skip themselves rather than failing.
 2. Others join with that code from the landing page's "Join Room" tab.
 3. Once at least 2 seats are filled — humans, bots, or a mix — the host clicks **Start Game** and everyone is privately dealt 7 cards.
 4. Each player clicks a card to select it, then clicks the hand box to place it there (click a placed card to send it back). **Lock Hand** becomes available once every card is assigned.
-5. Once everyone has locked, both boards are revealed automatically along with every comparison, points for the hand (homerun scoring always included), and a running scoreboard.
+5. Once everyone has locked, both boards are revealed automatically along with every comparison, points for the hand (homerun scoring always included), and a running scoreboard. You choose how that reveal is paced — see **Showdown pace** below.
 6. The host clicks **Deal Next Hand** to continue; cumulative scores persist for the room's session.
 
 Rooms and scores live in server memory only — restarting the server clears everything. That's fine for a casual game night; see below if you want persistence.
 
 Cards render with a **4-color deck** (♠ black, ♥ red, ♦ blue, ♣ green) so all four suits are easy to tell apart at a glance — colors are defined in `public/style.css` (`--suit-spade`/`--suit-heart`/`--suit-diamond`/`--suit-club`) if you'd rather use the traditional red/black 2-color scheme.
+
+### Showdown pace: Fast or Slow
+
+Once everyone has locked, the results screen replays the hand to you. A **Reveal: Fast /
+Slow** control in the results header picks how.
+
+This is a *local* preference, not a room setting. The full results payload is already
+broadcast to everyone the moment the hand ends — nothing is hidden, and the client is only
+choosing how to show what it already has — so two players at the same table can watch the
+same hand at different speeds without desyncing anything. The host's **Deal Next Hand**
+still moves the whole table on together, exactly as before. Your choice is remembered
+(`localStorage`) across hands and sessions, and switching mid-showdown replays the hand you
+are already looking at rather than waiting for the next one.
+
+**Fast** is the original board-by-board sweat: hole cards, then Board A lands and everyone's
+hands on it are compared, then Board B. The one change is layout — your own hand now sits in
+a wider main column with its full per-board detail, and the other players are compacted into
+a side column showing what each of their hands *made* and what it scored, without repeating
+their cards in every cell. Your hand stays stuck in view while that column scrolls.
+
+**Slow** reorganizes the same information around the thing the fast reveal blurs. Scoring in
+this game is pairwise: you play a separate 6-comparison match against each opponent (3 hands
+× 2 boards), and your score for the hand is just the sum of those matches. Slow mode shows
+exactly that — one opponent at a time:
+
+1. Both boards land first, since a duel spans them.
+2. **Duel 1 of 3 — You vs Alice.** Both holdings side by side, then the six comparisons step
+   through one at a time, each posting what either side made, who took it, and the running
+   duel score.
+3. A verdict (`You beat Alice by 6`), the loser's hand dims, and a big enough result gets a
+   flourish.
+4. On to the next opponent, and finally the full detail and scoreboard — the same end state
+   Fast reaches, so Skip works identically from either pace.
+
+You watch only the duels you're in: three of them at a four-handed table, not all six
+pairings. The duels you weren't part of still land in the scoreboard and the full comparison
+log.
+
+Four things earn a flourish, strongest first — a sweep is already dominant, so only one
+banner fires per duel:
+
+| | fires when | why it's worth stopping for |
+|---|---|---|
+| ⚾ **HOMERUN** | all six comparisons swept | the only one that's a scoring rule: the match total doubles, 12 → 24 |
+| 🧹 **BOARD SWEEP** | all three hands on one board | pays nothing extra, but it's the near-miss that was one board from a homerun |
+| 💥 **DOMINANT** | 8 or more of the 12 points | a decisive duel with no sweep anywhere |
+| 🔥 **monster hand** | quads or a straight flush | about the hand itself, so it fires on the card row as it's revealed, whoever made it and whatever the duel's margin — independent of the three above |
+
+A flourish you won plays its sound and tints green/gold; one your opponent won is shown in
+red and stays quiet. You still see it either way — being swept is information you want.
+
+`tests/duel_reveal.test.js` guards the part that would be worst to get wrong: the reveal
+re-derives each pairing client-side from `r.comparisons`, so the test checks that every
+player's duels sum **exactly** to the server's own `pointsThisHand`, homerun doubling
+included. Otherwise you'd watch three duels that add up to a number the scoreboard then
+contradicts. The flourish tiers are tested against real deals found by running `lib/game.js`
+over random hands until each outcome appeared, rather than hands written by eye — the first
+hand-written "homerun" turned out not to be one, because the opponent's junk PLO holding
+made a straight.
 
 ### Win sounds
 
@@ -497,6 +557,7 @@ tests/bot.test.js        Dependency-free bot split-quality tests
 tests/bots_api.test.js   Dependency-free bot-seat tests over real HTTP + SSE
 tests/eval5i.test.js     Exhaustive proof that eval5i matches evaluate5 over all 2,598,960
                          five-card hands (dependency-free, ~20s)
+tests/duel_reveal.test.js    Slow showdown reveal: duel/scoreboard reconciliation (Chromium)
 tests/practice_ui.test.js    Practice drills end-to-end UI test (real Chromium via playwright)
 tests/precision_ui.test.js   EV precision presets + delta-table equivalence (real Chromium)
 tests/lobby_bots_ui.test.js  Lobby bot controls UI test (real Chromium via playwright)

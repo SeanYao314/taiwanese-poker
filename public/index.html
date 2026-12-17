@@ -122,7 +122,7 @@
       </div>
       <div id="seatStatus" class="seat-status"></div>
 
-      <div class="slots">
+      <div class="slots" id="gameSlots">
         <div class="slot" data-slot="one">
           <div class="slot-title"><span id="slotTitleOne">1-Card Hand</span> <span class="pt">worth 1 pt / board</span></div>
           <div class="slot-cards" id="slotOne"></div>
@@ -164,6 +164,11 @@
       <div class="game-header">
         <h2>Results — Hand #<span id="resultsHandNumber"></span></h2>
         <div class="actions" style="width:auto;">
+          <span class="pace-row" id="paceRow">
+            <span class="pace-label">Reveal:</span>
+            <button type="button" class="pace-btn active" data-pace="fast">Fast</button>
+            <button type="button" class="pace-btn" data-pace="slow">Slow</button>
+          </span>
           <button id="btnSkipReveal" class="secondary hidden">Skip ▶</button>
           <button id="btnNextHand" class="primary hidden">Deal Next Hand</button>
         </div>
@@ -175,7 +180,14 @@
 
       <div class="boards-row" id="boardsRow"></div>
 
-      <div id="resultsPlayers"></div>
+      <!-- Slow mode only: your duels, one opponent at a time. -->
+      <div id="duelStage" class="duel-stage hidden"></div>
+
+      <!-- Both paces end here: your hand in the main column, everyone else alongside. -->
+      <div id="resultsPlayers">
+        <div id="resultsMine" class="results-mine"></div>
+        <div id="resultsOthers" class="results-others"></div>
+      </div>
 
       <h3>Scoreboard</h3>
       <table class="scoreboard" id="scoreboard"></table>
