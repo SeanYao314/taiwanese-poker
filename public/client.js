@@ -15,6 +15,7 @@
     es = new EventSource(`/api/stream?code=${encodeURIComponent(state.code)}&playerId=${encodeURIComponent(state.playerId)}&token=${encodeURIComponent(state.token)}`);
     es.addEventListener('room_state', (e) => handleRoomState(JSON.parse(e.data)));
     es.addEventListener('your_hand', (e) => handleYourHand(JSON.parse(e.data)));
+    es.addEventListener('tomato', (e) => handleTomato(JSON.parse(e.data)));
     es.addEventListener('results', (e) => handleResults(JSON.parse(e.data)));
     return es;
   }
@@ -427,6 +428,8 @@
   // single place a phase change moves the player between screens.
   function handleRoomState(room) {
     state.room = room;
+    state.roomStateAt = Date.now();
+    if (room.phase === 'arranging') startTomatoTick(); else stopTomatoTick();
     if (room.phase === 'lobby') {
       enterLobby();
       renderLobby(room);
@@ -609,8 +612,81 @@
         status.textContent = p.isBot ? 'waiting' : (p.connected ? 'arranging…' : 'offline');
       }
       chip.appendChild(status);
+
+      // Once a seat has sat on its hand past the threshold, everyone else gets the option
+      // to say so. Purely cosmetic — it never touches the hand, the clock or the score.
+      if (!p.locked && p.id !== state.playerId && tomatoesUnlocked()) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seat-tomato';
+        btn.title = 'Throw a tomato at ' + p.name;
+        btn.setAttribute('aria-label', 'Throw a tomato at ' + p.name);
+        btn.textContent = '🍅';
+        btn.addEventListener('click', () => throwTomatoAt(p.id, btn));
+        chip.appendChild(btn);
+      }
+
       strip.appendChild(chip);
     });
+  }
+
+  // ---------- tomatoes ----------
+  // The server decides when a seat is fair game and tells every client the same number, so
+  // the button appears for the whole table at the same moment rather than whenever each
+  // client happened to start counting.
+  let tomatoTick = null;
+
+  function tomatoesUnlocked() {
+    if (!state.room || state.room.phase !== 'arranging') return false;
+    const after = state.room.tomatoAfterMs || 20000;
+    return arrangingElapsed() >= after;
+  }
+
+  // room.arrangingMs is a snapshot from when the state was sent; keep counting from there.
+  function arrangingElapsed() {
+    if (!state.room || !state.roomStateAt) return 0;
+    return (state.room.arrangingMs || 0) + (Date.now() - state.roomStateAt);
+  }
+
+  // While a hand is being arranged, re-render the strip each second so the button appears
+  // on time without waiting for the next server broadcast.
+  function startTomatoTick() {
+    stopTomatoTick();
+    tomatoTick = setInterval(() => {
+      if (!state.room || state.room.phase !== 'arranging') { stopTomatoTick(); return; }
+      const strip = el('seatStatus');
+      const already = strip && strip.querySelector('.seat-tomato');
+      if (tomatoesUnlocked() && !already) updateLockStatus();
+    }, 1000);
+  }
+  function stopTomatoTick() {
+    if (tomatoTick) { clearInterval(tomatoTick); tomatoTick = null; }
+  }
+
+  async function throwTomatoAt(targetId, btn) {
+    if (btn) { btn.disabled = true; setTimeout(() => { btn.disabled = false; }, 1200); }
+    const res = await api('/api/throw_tomato', {
+      code: state.code, playerId: state.playerId, token: state.token, targetId
+    });
+    if (res && !res.ok && res.error) showTomatoToast(res.error);
+  }
+
+  function showTomatoToast(text) {
+    const old = document.querySelector('.tomato-toast');
+    if (old) old.remove();
+    const el2 = document.createElement('div');
+    el2.className = 'tomato-toast';
+    el2.setAttribute('role', 'status');
+    el2.textContent = text;
+    document.body.appendChild(el2);
+    setTimeout(() => el2.remove(), 2500);
+  }
+
+  function handleTomato(msg) {
+    if (!msg) return;
+    if (msg.to !== state.playerId) return;   // it is aimed at someone else's screen
+    if (window.Tomato) window.Tomato.splat({ seed: msg.seed, fromName: msg.fromName });
+    showTomatoToast('🍅 ' + msg.fromName + ' says hurry up');
   }
 
   // ---------- results ----------
@@ -690,9 +766,14 @@
     step();
   }
 
+  // Fast and Slow are the same showdown — the same felt, the same duels, the same order —
+  // run at different speeds. Fast used to be a separate board-by-board reveal, which meant
+  // two implementations of "show the player what happened": two things to keep in step,
+  // and two chances for the game to explain itself differently to two people at one table.
+  const REVEAL_SPEEDS = { fast: 2.6, slow: 1 };
+
   function startResultsReveal(r) {
-    if (revealPace === 'slow') { startSlowReveal(r); return; }
-    startFastReveal(r);
+    startDuelReveal(r, REVEAL_SPEEDS[revealPace] || 1);
   }
 
   // Wipe the results screen back to empty. Both paces start here, so switching pace
@@ -749,104 +830,7 @@
     });
   }
 
-  function startFastReveal(r) {
-    clearRevealTimers();
-    revealState = { timers: [], cancelled: false };
-    const myRevealState = revealState;
-    revealInProgress = true;
-
-    resetResultsScreen(r);
-    show('btnSkipReveal');
-    el('revealStatus').textContent = 'Hands are in…';
-    show('revealStatus');
-
-    const nameById = nameMapFor(r);
-
-    const queue = [];
-    const runningPoints = {};
-    const cellPoints = {};
-    r.players.forEach((p) => { runningPoints[p.id] = 0; });
-
-    // Stage 0: everyone's hole cards, split into their 1/2/4 slots, before either board is
-    // shown — so you can feel out who has what to work with.
-    //
-    // All at once, not seat by seat. Sequence in this reveal is supposed to MEAN something:
-    // a board runs out a card at a time because that is how a board runs out, and
-    // comparisons step because the dealer settles them one by one. These hands were locked
-    // in before the hand ended and arrive in a single payload, so dealing them onto the
-    // screen one after another dramatises something that never happened.
-    queue.push({ delay: 450, run: () => r.players.forEach((p) => appendPlayerSkeleton(r, p)) });
-
-    // Stages 1-3, run once per board: reveal that board's cards, reveal what everyone
-    // made on it, then step through that board's comparisons live with point swings
-    // posted on the spot.
-    function queueBoardStages(boardIdx, label) {
-      const comparisonsForBoard = r.comparisons.filter((c) => c.boardIndex === boardIdx);
-
-      queue.push({
-        delay: 500,
-        run: () => { el('revealStatus').textContent = `Revealing ${label}…`; ensureBoardBlock(boardIdx, label); }
-      });
-      r.boards[boardIdx].forEach((c) => {
-        queue.push({ delay: 220, run: () => appendBoardCard(boardIdx, c) });
-      });
-
-      // The moment the last board card lands, every hand at the table is already decided —
-      // so what everyone made appears together rather than trickling out hand by hand.
-      queue.push({
-        delay: 400,
-        run: () => {
-          el('revealStatus').textContent = `What's everyone making on ${label}?`;
-          r.players.forEach((p) => {
-            ['one', 'two', 'four'].forEach((cat) => revealPlayerBoardHand(r, p, cat, boardIdx));
-          });
-        }
-      });
-
-      const nComp = Math.max(comparisonsForBoard.length, 1);
-      const compDelay = Math.max(90, Math.min(500, Math.round(3200 / nComp)));
-      queue.push({ delay: 450, run: () => { el('revealStatus').textContent = `Comparing ${label}…`; } });
-      comparisonsForBoard.forEach((c) => {
-        queue.push({
-          delay: compDelay,
-          run: () => {
-            appendComparisonLine(c, nameById);
-            if (c.winner) {
-              const loser = c.winner === c.playerA ? c.playerB : c.playerA;
-              runningPoints[c.winner] += c.points;
-              runningPoints[loser] -= c.points;
-              updatePlayerScore(c.winner, runningPoints[c.winner]);
-              updatePlayerScore(loser, runningPoints[loser]);
-              bumpCellPoints(cellPoints, c.winner, c.category, c.boardIndex, c.points);
-              bumpCellPoints(cellPoints, loser, c.category, c.boardIndex, -c.points);
-            }
-          }
-        });
-      });
-    }
-
-    queueBoardStages(0, 'Board A');
-    queueBoardStages(1, 'Board B');
-
-    // Padding pause so the whole reveal lands close to RESULTS_TARGET_MS for a typical
-    // heads-up hand, instead of feeling rushed — bigger hands (more players/comparisons)
-    // naturally run longer on their own and just skip the padding.
-    const flourishMs = 2200;
-    const plannedSoFar = queue.reduce((sum, step) => sum + step.delay, 0);
-    const pad = Math.max(0, RESULTS_TARGET_MS - plannedSoFar - flourishMs);
-    if (pad > 0) {
-      queue.push({ delay: pad, run: () => { el('revealStatus').textContent = 'Tallying final results…'; } });
-    }
-
-    // Final flourish — homerun banner (if any), then the finished scoreboard.
-    const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
-    queue.push({ delay: 500, run: () => { if (hasHomerun) showHomerunBanner(r, nameById); } });
-    queue.push({ delay: hasHomerun ? 900 : 200, run: () => finishReveal(r) });
-
-    runQueue(myRevealState, queue);
-  }
-
-  // ---------- slow reveal: your duels, one at a time ----------
+  // ---------- the showdown: your duels, one at a time ----------
   // Scoring in this game is pairwise — you play a separate 6-comparison match against each
   // opponent (3 hands x 2 boards), and your score for the hand is the sum of those matches.
   // The fast reveal walks the table board by board, which is efficient but blurs that
@@ -1307,7 +1291,7 @@
     }
   }
 
-  function startSlowReveal(r) {
+  function startDuelReveal(r, speed) {
     clearRevealTimers();
     revealState = { timers: [], cancelled: false };
     const myRevealState = revealState;
@@ -1387,6 +1371,13 @@
       if (hasHomerun) showHomerunBanner(r, nameMapFor(r));
     } });
     queue.push({ delay: hasHomerun ? 900 : 250, run: () => finishReveal(r) });
+
+    // One place scales the whole thing: the beats stay in proportion at either speed, so
+    // Fast is the same showdown watched at 2.6x rather than a different telling of it.
+    // A floor keeps the quickest beats from collapsing into a single frame.
+    if (speed && speed !== 1) {
+      queue.forEach((step) => { step.delay = Math.max(60, Math.round(step.delay / speed)); });
+    }
 
     runQueue(myRevealState, queue);
   }

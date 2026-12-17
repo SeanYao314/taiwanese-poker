@@ -10,6 +10,13 @@ const G = require('./lib/game.js');
 const P = require('./lib/poker.js');
 const Bot = require('./lib/bot.js');
 
+// How long a seat can sit on its hand before the rest of the table is allowed to express
+// an opinion about it. Bots are more patient than people, and only pile on once.
+// Overridable so the tests don't have to sit through half a minute of real time.
+const TOMATO_AFTER_MS = Number(process.env.TOMATO_AFTER_MS) || 20000;
+const BOT_TOMATO_AFTER_MS = Number(process.env.BOT_TOMATO_AFTER_MS) || 30000;
+const TOMATO_COOLDOWN_MS = Number(process.env.TOMATO_COOLDOWN_MS) || 1200;
+
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I ambiguity
@@ -99,6 +106,15 @@ function publicPlayer(p) {
     isBot: !!p.isBot, thinking: !!p.thinking };
 }
 
+// Milliseconds the table has been waiting on the current hand. Sent with room state so
+// every client agrees on when a seat has been slow, rather than each one running its own
+// clock from whenever it happened to render.
+function arrangingMs(room) {
+  return room.phase === 'arranging' && room.arrangingSince
+    ? Date.now() - room.arrangingSince
+    : 0;
+}
+
 function publicRoomState(room) {
   return {
     code: room.code,
@@ -107,7 +123,9 @@ function publicRoomState(room) {
     hostId: room.hostId,
     handNumber: room.handNumber,
     players: room.players.map(publicPlayer),
-    cumulative: room.cumulative
+    cumulative: room.cumulative,
+    arrangingMs: arrangingMs(room),
+    tomatoAfterMs: TOMATO_AFTER_MS
   };
 }
 
@@ -127,6 +145,40 @@ function sendTo(player, event, data) {
 
 function broadcastState(room) {
   broadcast(room, 'room_state', publicRoomState(room));
+}
+
+// A tomato is a message, not a game action: it is broadcast so the thrower's table sees
+// it land, and the target's client is the one that paints it on their screen.
+function throwTomato(room, from, target) {
+  broadcast(room, 'tomato', {
+    from: from.id,
+    fromName: from.name,
+    fromBot: !!from.isBot,
+    to: target.id,
+    seed: Math.floor(Math.random() * 1e9)
+  });
+}
+
+// Bots keep their own counsel for longer, and throw exactly once per hand per bot — the
+// joke is the pile-on, not a barrage.
+function scheduleBotTomatoes(room) {
+  if (room.botTomatoTimer) clearTimeout(room.botTomatoTimer);
+  const bots = room.players.filter((p) => p.isBot);
+  if (!bots.length) return;
+  room.botTomatoTimer = setTimeout(() => {
+    room.botTomatoTimer = null;
+    if (room.phase !== 'arranging') return;
+    const slow = room.players.filter((p) => !p.isBot && !p.locked && p.connected);
+    if (!slow.length) return;
+    bots.forEach((bot, i) => {
+      const t = setTimeout(() => {
+        if (room.phase !== 'arranging') return;
+        slow.filter((p) => !p.locked).forEach((victim) => throwTomato(room, bot, victim));
+      }, i * 700);
+      if (t.unref) t.unref();
+    });
+  }, Math.max(0, BOT_TOMATO_AFTER_MS - arrangingMs(room)));
+  if (room.botTomatoTimer.unref) room.botTomatoTimer.unref();
 }
 
 function findPlayer(room, id) {
@@ -151,6 +203,9 @@ function dealNewHand(room) {
   const { hands, boards } = G.dealHand(ids);
   room.boards = boards;
   room.phase = 'arranging';
+  room.arrangingSince = Date.now();
+  room.tomatoesThrown = {};   // thrower id -> last throw timestamp, for the cooldown
+  if (room.botTomatoTimer) { clearTimeout(room.botTomatoTimer); room.botTomatoTimer = null; }
   for (const p of room.players) {
     p.hand = hands[p.id];
     p.assignment = null;
@@ -167,6 +222,7 @@ function dealNewHand(room) {
   for (const p of room.players) {
     sendTo(p, 'your_hand', { hand: p.hand, assignment: null });
   }
+  scheduleBotTomatoes(room);
   runBots(room);
 }
 
@@ -352,6 +408,28 @@ const API_HANDLERS = {
     player.locked = true;
     broadcastState(room);
     maybeFinishHand(room);
+    return { ok: true };
+  },
+
+  // A seat that has been sitting on its hand for TOMATO_AFTER_MS is fair game. Throwing
+  // is purely cosmetic — it never touches the hand, the clock or the score — so the only
+  // things worth guarding are that the target really is slow and that one player cannot
+  // flood another's screen.
+  '/api/throw_tomato': (body) => {
+    const { room, error, player } = authPlayer(body);
+    if (error) return { ok: false, error };
+    if (room.phase !== 'arranging') return { ok: false, error: 'Nothing to throw at right now.' };
+    const target = findPlayer(room, body.targetId);
+    if (!target) return { ok: false, error: 'No such player.' };
+    if (target.id === player.id) return { ok: false, error: 'Throwing one at yourself is just sad.' };
+    if (target.locked) return { ok: false, error: 'They already locked in.' };
+    if (arrangingMs(room) < TOMATO_AFTER_MS) return { ok: false, error: 'Give them a moment.' };
+
+    const last = room.tomatoesThrown[player.id] || 0;
+    if (Date.now() - last < TOMATO_COOLDOWN_MS) return { ok: false, error: 'Easy — one at a time.' };
+    room.tomatoesThrown[player.id] = Date.now();
+
+    throwTomato(room, player, target);
     return { ok: true };
   },
 

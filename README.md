@@ -41,6 +41,7 @@ node tests/poker.test.js          # dependency-free: evaluator + scoring engine
 node tests/eval5i.test.js         # dependency-free: all 2,598,960 hands, both evaluators
 node tests/bot.test.js            # dependency-free: GTO bot split quality
 node tests/bots_api.test.js       # dependency-free: bot seats over real HTTP + SSE
+node tests/tomato_api.test.js     # dependency-free: who may throw a tomato, at whom, how often
 node tests/duel_reveal.test.js    # slow showdown: duel maths + flourish tiers (Chromium)
 node tests/ui_coherence.test.js   # design tokens, one segmented control, focus, affordances
 node tests/practice_ui.test.js    # drives the practice drills in real Chromium (needs playwright)
@@ -48,7 +49,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 253 assertions across the nine suites. The first four have no dependencies at all
+That's 273 assertions across the ten suites. The first five have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -100,11 +101,11 @@ still moves the whole table on together, exactly as before. Your choice is remem
 (`localStorage`) across hands and sessions, and switching mid-showdown replays the hand you
 are already looking at rather than waiting for the next one.
 
-**Fast** is the original board-by-board sweat: hole cards, then Board A lands and everyone's
-hands on it are compared, then Board B. The one change is layout — your own hand now sits in
-a wider main column with its full per-board detail, and the other players are compacted into
-a side column showing what each of their hands *made* and what it scored, without repeating
-their cards in every cell. Your hand stays stuck in view while that column scrolls.
+**Fast and Slow are the same showdown at different speeds** — the same felt, the same duels,
+the same order, scaled by one number (`REVEAL_SPEEDS`). Fast used to be a wholly separate
+board-by-board reveal, which meant two implementations of "show the player what happened":
+two things to keep in step, and two chances for the game to explain itself differently to
+two people at the same table. A hand runs about 13 seconds on Fast and about 34 on Slow.
 
 **Slow** reorganizes the same information around the thing the fast reveal blurs. Scoring
 in this game is pairwise: you play a separate 6-comparison match against each opponent (3
@@ -188,6 +189,65 @@ contradicts. The flourish tiers are tested against real deals found by running `
 over random hands until each outcome appeared, rather than hands written by eye — the first
 hand-written "homerun" turned out not to be one, because the opponent's junk PLO holding
 made a straight.
+
+### Tomatoes
+
+Someone will take forever on a hand. After **20 seconds** of a seat sitting on its cards, a
+🍅 appears on that player's chip for everyone else, and clicking it puts a tomato on their
+screen. If you're playing against bots, they are more patient — but after **30 seconds**
+they pile on, one after another, all aimed at whoever is holding the hand up.
+
+It is purely cosmetic. A tomato never touches a hand, the clock or the score, so the only
+things worth guarding are the ones that would turn a joke into a way to grief a table, and
+the server owns all of them: you can't throw at someone who isn't actually slow, at someone
+who has already locked in, at yourself, or more than once every 1.2 seconds. The threshold
+goes out with room state (`arrangingMs` / `tomatoAfterMs`) so every client agrees on the
+moment a seat becomes fair game, rather than each one running its own clock from whenever
+it happened to render.
+
+The throw is broadcast to the whole table — the point is that everyone is watching — but
+only the target's client paints it. It carries a seed, so the splat is the same shape on
+every screen that draws it.
+
+### How the tomato is drawn
+
+`public/tomato.js`, about 500 lines, no image files and no dependencies. A tomato is
+modelled and rendered per frame rather than animated from a sprite, which is what lets it
+tumble in three dimensions on the way in and burst into a different shape every time.
+
+The fruit is built in passes, because each one is doing a specific job: a diffuse body lit
+from the upper left; vertical lobes that swing with the spin, drawn only on the near side,
+which is what makes it read as solid rather than as a circle; a cool rim light along the
+lower-right edge; a waxy specular that drifts as it turns; and a calyx positioned by
+projecting a point on the surface, so the star of leaves turns *with* the fruit and
+disappears behind it instead of spinning like a sticker.
+
+The splat is generated from the seed. The silhouette is what makes a splat recognisable, so
+the outline carries two octaves of noise plus occasional thin fingers of pulp flicked past
+the rim; satellite droplets are scattered with a cubed random so they cluster near the
+impact and thin out with distance, with the odd far outlier; drips wait for the pulp to
+settle, then run with a tapering body and a bead that grows heavier as it goes.
+
+It took four passes to stop looking fake, and each pass fixed something specific:
+
+| pass | what gave it away |
+|---|---|
+| 1 | straight triangular streaks (a starfish, not splatter); perfectly circular droplets; drips as uniform bars |
+| 2 | droplets all on one ring at the same distance; filaments long enough to read as arms; the core a single solid mass |
+| 3 | every droplet the same flat red — they were being filled from the *core's* gradient, so each one got its bright centre colour and read as a sticker rather than a bead |
+| 4 | a glow around the whole splat from too soft a skirt; a bright centre that looked lit rather than wet |
+
+Then it had to be fast. Three splats at once ran a worst frame of **1,370 ms**. Two things
+were responsible: the motion-blur trail rendered the complete fruit — lobes, rim, specular,
+calyx — six times a frame at 20% opacity, and the static pulp was being redrawn every frame
+including five `ctx.filter` blurs. Ghosts became simple shaded ellipses, the settled pulp is
+baked once into an offscreen canvas and blitted after (drips keep drawing live on top, since
+they are still moving), only one splat bakes per frame so a volley of bots can't stall
+together, and every canvas blur was replaced by stacked strokes and offset fills at falling
+alpha. Worst frame for a single splat went **426 ms → 40 ms**.
+
+It respects `prefers-reduced-motion`: no screen shake, no flight, no squash — the splat just
+appears.
 
 ### Win sounds
 
@@ -717,12 +777,14 @@ lib/game.js              Dealing, assignment validation, scoring across all play
 lib/bot.js               GTO bot seats: solves its own 1/2/4 split each hand, chunked
 public/index.html        App shell (landing / lobby / arranging / results / practice screens)
 public/style.css         Styling
+public/tomato.js         The tomato: a modelled fruit and a generated splat, on one canvas
 public/client.js         Client logic: fetch() for actions, EventSource for live updates,
                          plus Practice Mode's client-side EV engine
 public/opponent-pool.json Pre-solved (hand, split) pairs powering every Practice mode
 tests/poker.test.js      Dependency-free sanity tests (run with `node tests/poker.test.js`)
 tests/bot.test.js        Dependency-free bot split-quality tests
 tests/bots_api.test.js   Dependency-free bot-seat tests over real HTTP + SSE
+tests/tomato_api.test.js Tomato gating over real HTTP + SSE (dependency-free)
 tests/eval5i.test.js     Exhaustive proof that eval5i matches evaluate5 over all 2,598,960
                          five-card hands (dependency-free, ~20s)
 tests/duel_reveal.test.js    Slow showdown reveal: duel/scoreboard reconciliation (Chromium)

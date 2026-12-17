@@ -1618,3 +1618,64 @@ select:focus { border-color: var(--felt); }
 .duel-group-cap { --cap-size: .6rem; }
 .duel-counter { --cap-size: .66rem; }
 .precision-row > label { --cap-size: .76rem; }
+
+/* ---------- tomatoes ---------- */
+.tomato-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;   /* it is on your screen, not in your way */
+}
+@keyframes tomatoShake {
+  0%   { transform: translate(0, 0) rotate(0deg); }
+  12%  { transform: translate(-9px, 5px) rotate(-.5deg); }
+  26%  { transform: translate(8px, -4px) rotate(.45deg); }
+  42%  { transform: translate(-6px, -3px) rotate(-.3deg); }
+  58%  { transform: translate(5px, 4px) rotate(.25deg); }
+  74%  { transform: translate(-3px, 2px) rotate(-.12deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+.tomato-shake { animation: tomatoShake .6s cubic-bezier(.36, .07, .19, .97); }
+
+/* the throw button, on the seat chip of whoever is holding everyone up */
+.seat-tomato {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 2px 4px;
+  margin-left: 4px;
+  border-radius: var(--r-sm);
+  filter: grayscale(.25);
+  transition: transform .12s var(--ease), filter .12s var(--ease);
+}
+.seat-tomato:hover:not(:disabled) { transform: scale(1.25) rotate(-8deg); filter: none; }
+.seat-tomato:active:not(:disabled) { transform: scale(.95); }
+.seat-tomato:disabled { opacity: .35; cursor: not-allowed; }
+
+/* who threw it */
+.tomato-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 38px;
+  transform: translateX(-50%);
+  z-index: 10000;
+  background: rgba(20, 10, 10, .88);
+  color: #ffd9d2;
+  font-weight: 800;
+  font-size: .9rem;
+  padding: 9px 16px;
+  border-radius: var(--r-pill);
+  pointer-events: none;
+  animation: tomatoToast 2.4s ease-out forwards;
+}
+@keyframes tomatoToast {
+  0%   { opacity: 0; transform: translate(-50%, 12px); }
+  12%  { opacity: 1; transform: translate(-50%, 0); }
+  80%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tomato-shake { animation: none; }
+}
