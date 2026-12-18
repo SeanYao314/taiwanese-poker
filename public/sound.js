@@ -136,6 +136,21 @@
     if (opts.freqTo) f.frequency.exponentialRampToValueAtTime(opts.freqTo, t0 + dur);
     f.Q.value = opts.q == null ? 1 : opts.q;
 
+    // An optional second stage that caps the top. A bandpass only sheds 6dB an octave, so
+    // a burst centred at 1.8kHz still leaks audible energy at 10kHz — which is the
+    // difference between a card and a hiss. `cap` cuts that off; `capTo` closes it as the
+    // burst decays, the same trick that makes the pitched voice read as struck.
+    let tail = f;
+    if (opts.cap) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 0.7;
+      lp.frequency.setValueAtTime(opts.cap, t0);
+      if (opts.capTo) lp.frequency.exponentialRampToValueAtTime(opts.capTo, t0 + dur);
+      f.connect(lp);
+      tail = lp;
+    }
+
     const g = ctx.createGain();
     g.gain.setValueAtTime(0, t0);
     g.gain.linearRampToValueAtTime((opts.gain || 0.1) * (opts.scale == null ? 1 : opts.scale),
@@ -143,7 +158,7 @@
     g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
 
     src.connect(f);
-    f.connect(g);
+    tail.connect(g);
     g.connect(bus);
     src.start(t0);
     src.stop(t0 + dur + 0.02);
@@ -157,14 +172,23 @@
 
   // --- cues ----------------------------------------------------------------------------
 
-  // A card landing on felt. `step` runs 0..1 through a runout so the pitch creeps up and
-  // the deal gains a little momentum instead of being ten identical clicks.
+  // A card dealt onto felt: two events a few milliseconds apart, not one. The slip off the
+  // pack is a brief brightness with no body; the card touching down is a mid-band tick
+  // whose top closes immediately. There is deliberately nothing below ~200Hz — a playing
+  // card weighs two grams and has no thud in it, and ten of them in a runout used to pile
+  // up into a bass pulse. `step` runs 0..1 so a runout gains a little momentum.
   function deal(step) {
     const t = ready(); if (t === null) return;
     const k = step == null ? 0 : step;
-    noise({ at: t, dur: 0.05, freq: 1700 + k * 1000, q: 0.7, gain: 0.5, filter: 'bandpass' });
-    note({ at: t, freq: 150 + k * 40, slideTo: 95, dur: 0.07, gain: 0.028, attack: 0.002,
-      layers: [{ type: 'sine', detune: 0, mix: 1 }] });
+    // A few per cent of pitch jitter on top of the ramp: without it ten cards are the same
+    // card ten times, which is what made the old runout sound like a machine.
+    const j = 1 + (Math.random() - 0.5) * 0.09;
+    noise({ at: t, dur: 0.012, freq: (2900 + k * 600) * j, freqTo: 1900, q: 1.3, gain: 0.13,
+      filter: 'bandpass', cap: 6000, capTo: 3200, attack: 0.0014 });
+    noise({ at: t + 0.009, dur: 0.038, freq: (1800 + k * 550) * j, freqTo: 1000, q: 0.9,
+      gain: 0.46, filter: 'bandpass', cap: 4600, capTo: 1800, attack: 0.0022 });
+    note({ at: t + 0.009, freq: 330 + k * 70, slideTo: 240, dur: 0.009, gain: 0.062,
+      attack: 0.0008, layers: [{ type: 'sine', detune: 0, mix: 1 }] });
   }
 
   // A hand turning face up: airier and softer than a deal, with no low end — it is paper
@@ -174,13 +198,37 @@
     noise({ at: t, dur: 0.12, freq: 3000, freqTo: 700, q: 0.4, gain: 0.3, filter: 'lowpass' });
   }
 
-  // A hand-group settling. Won gets a little lift, lost a little drop, a chop sits flat —
-  // the shape of the sound says the result before the number does.
-  function settle(outcome) {
+  // A hand-group settling. The shape of the sound says the result before the number does.
+  //
+  // Won lifts, lost drops — one note that moves. A CHOP is deliberately neither: two notes
+  // a fifth apart struck together, level, with no slide in them. A single flat low note
+  // used to serve for this, which was the problem — it sat in the loser's register with
+  // the loser's timbre, so a chopped board felt like a board lost. Two pitches at once is
+  // the one thing neither of the other outcomes ever does, so it reads as its own event
+  // rather than a quieter version of bad news. `split` — a board each rather than a true
+  // tie — strikes that same dyad twice, one per board.
+  function settle(outcome, opts) {
     const t = ready(); if (t === null) return;
     const up = outcome > 0, down = outcome < 0;
-    const f = up ? 196 : down ? 146.83 : 164.81;        // G3 / D3 / E3
-    note({ at: t, freq: f, slideTo: up ? f * 1.18 : down ? f * 0.86 : f, dur: 0.17,
+
+    if (!up && !down) {
+      // A true tie is struck as one chord: the hands were the same, so the two voices are
+      // simultaneous. A board each is the same chord rolled — two boards, 35ms apart —
+      // which says "two of them" without doubling the cue's length. Repeating the whole
+      // hit instead made the commonest nil result the longest sound in the showdown.
+      // Rolling the two voices apart makes them overlap near their peaks rather than
+      // sharing one attack, so the pair lands ~1.6x louder unless it is scaled back down.
+      const split = !!(opts && opts.split);
+      const roll = split ? 0.035 : 0;
+      const sc = split ? 0.7 : 1;
+      note({ at: t, freq: 220, dur: 0.15, gain: 0.138, scale: sc, attack: 0.005 });
+      note({ at: t + roll, freq: 329.63, dur: 0.15, gain: 0.138, scale: sc, attack: 0.005 });
+      noise({ at: t, dur: 0.03, freq: 1250, q: 0.9, gain: 0.3, cap: 3600, capTo: 1600 });
+      return;
+    }
+
+    const f = up ? 196 : 146.83;                       // G3 / D3
+    note({ at: t, freq: f, slideTo: up ? f * 1.18 : f * 0.86, dur: 0.17,
       gain: 0.24, attack: 0.006 });
     noise({ at: t, dur: 0.035, freq: 950, q: 0.8, gain: 0.34 });
   }
@@ -189,9 +237,14 @@
   function duel(net, matchTotal) {
     const t = ready(); if (t === null) return;
     const share = Math.min(1, Math.abs(net) / (matchTotal || 12));
+    // A drawn duel is the whole-duel chop, and it borrows the chop's dyad an octave up so
+    // the player learns one idea rather than two. It used to be D4 twice — which is the
+    // losing cue's second note, played twice.
     if (net === 0) {
-      note({ at: t, freq: 293.66, dur: 0.2, gain: 0.11 });
-      note({ at: t + 0.1, freq: 293.66, dur: 0.22, gain: 0.085 });
+      [329.63, 493.88].forEach((f) => {               // E4 + B4
+        note({ at: t, freq: f, dur: 0.2, gain: 0.045 });
+        note({ at: t + 0.11, freq: f, dur: 0.24, gain: 0.037 });
+      });
       return;
     }
     const scale = 0.72 + share * 0.28;
@@ -241,9 +294,15 @@
     noise({ at: t + 0.012, dur: 0.12, freq: 780, q: 1.0, gain: 0.5 });
   }
 
+  // Setting a card into a slot: the same card, placed rather than thrown. Same two-part
+  // shape as a deal, a touch lower and softer — you hear it seven times per hand.
   function place() {
     const t = ready(); if (t === null) return;
-    noise({ at: t, dur: 0.04, freq: 2600, freqTo: 900, q: 0.4, gain: 0.26, filter: 'lowpass' });
+    const j = 1 + (Math.random() - 0.5) * 0.09;
+    noise({ at: t, dur: 0.012, freq: 2500 * j, freqTo: 1700, q: 1.2, gain: 0.068,
+      filter: 'bandpass', cap: 5200, capTo: 3000, attack: 0.0016 });
+    noise({ at: t + 0.007, dur: 0.030, freq: 1550 * j, freqTo: 950, q: 0.9, gain: 0.265,
+      filter: 'bandpass', cap: 4200, capTo: 1700, attack: 0.0022 });
   }
 
   function lock() {
