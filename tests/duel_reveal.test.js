@@ -356,6 +356,90 @@ const DOMINANT = {
     assert(await page.$eval('#paceRow .pace-btn.active', (b) => b.dataset.pace) === 'slow',
       'the pace is a local preference that survives a reload');
 
+    // --- your own made-hand label is graded by what you made ---
+    // Four of these appear on the felt at once and they all used to look identical, so
+    // there was nothing for the eye to follow during a duel. Yours now runs from a dull
+    // grey at high card to near-white at a full house. The lightness values were solved
+    // against the felt's own measured green rather than picked, so they are checked as
+    // contrast ratios, not as colours.
+    const graded = await page.evaluate((payload) => {
+      document.querySelectorAll('.screen').forEach((n) => n.classList.add('hidden'));
+      document.getElementById('screen-results').classList.remove('hidden');
+      window.__revealInternals.setViewer('a');
+      const duel = window.__revealInternals.renderDuelTable(payload, 'b');
+      window.__revealInternals.revealBoard(payload, 'b', 'two', 0);
+
+      const lum = (rgb) => {
+        const [r, g, b] = rgb.map((v) => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const nums = (s) => (s.match(/[\d.]+/g) || []).map(Number);
+      const FELT = [11, 92, 59];            // --felt, which is what these sit on
+      const over = (css) => {
+        const n = nums(css), a = n.length > 3 ? n[3] : 1;
+        return [0, 1, 2].map((i) => n[i] * a + FELT[i] * (1 - a));
+      };
+      const ratio = (css) => {
+        const a = lum(over(css)), b = lum(FELT);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      };
+
+      const line = document.querySelector('.duel-made-line.mine.shown');
+      const felt = document.getElementById('duelFelt-' + duel.oppId);
+      const steps = [];
+      const heights = [];
+      for (let g = 0; g <= 8; g++) {
+        line.className = 'duel-made-line mine shown hand-s' + g + ' lost'
+          + (g >= 7 ? ' monster' : '');
+        const cs = getComputedStyle(line);
+        steps.push({ contrast: ratio(cs.color), weight: Number(cs.fontWeight),
+          color: cs.color });
+        heights.push(felt.getBoundingClientRect().height);
+      }
+      const oppLine = document.querySelector('.duel-made-line:not(.mine).shown');
+      const oppContrast = oppLine ? ratio(getComputedStyle(oppLine).color) : null;
+
+      // the longest label the game can print, on every one of your lines at once
+      const mine = [...document.querySelectorAll('.duel-made-line.mine')];
+      const before = felt.getBoundingClientRect().height;
+      mine.forEach((l) => { l.textContent = 'A Straight Flush'; });
+      const after = felt.getBoundingClientRect().height;
+
+      return { steps, heights, oppContrast, before, after,
+        warm: (() => { const c = nums(steps[7].color); return c[0] - c[2]; })() };
+    }, hr);
+
+    const cs = graded.steps.map((s) => s.contrast);
+    // quads and a straight flush share the top tier on purpose — both are "monster", and
+    // the felt has no brightness left above a full house anyway — so the rise is checked
+    // through grade 7, with 8 required only not to fall back.
+    assert(cs.slice(0, 8).every((v, i) => i === 0 || v > cs[i - 1] * 1.02),
+      'the label gets brighter every step from high card up to a monster: '
+        + cs.map((v) => v.toFixed(1)).join(' < '));
+    assert(cs[8] >= cs[7] - 0.01, 'and a straight flush never reads weaker than quads');
+    assert(cs[0] >= 3 && cs[0] < 4,
+      `a high card is dull but still legible (${cs[0].toFixed(2)}:1)`);
+    assert(cs[8] > 7,
+      `and a monster is near the brightest the felt allows (${cs[8].toFixed(2)}:1, ceiling 8.05)`);
+    assert(cs[8] / cs[0] < 3,
+      'the span stays a grade, not a flashing light');
+    assert(graded.warm > 20,
+      `quads and better can't win on contrast on green, so they win on warmth `
+      + `(R-B ${graded.warm})`);
+    assert(graded.oppContrast < cs[0],
+      `the opponent's line sits below even your dullest, so yours is the one to follow `
+      + `(${graded.oppContrast.toFixed(2)} vs ${cs[0].toFixed(2)})`);
+    const wts = graded.steps.map((s) => s.weight);
+    assert(wts.every((v, i) => i === 0 || v >= wts[i - 1]) && wts[8] > wts[0],
+      'weight climbs with it and never drops back');
+    assert(graded.heights.every((h) => Math.abs(h - graded.heights[0]) < 0.5),
+      'and grading it never changes the size of the felt');
+    assert(Math.abs(graded.after - graded.before) < 0.5,
+      'nor does the longest label the game can print');
+
     assert(errors.length === 0, 'no console/page errors' + (errors.length ? ': ' + errors[0] : ''));
   } catch (e) {
     console.error('FAILED:', e.message);

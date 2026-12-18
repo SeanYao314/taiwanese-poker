@@ -954,7 +954,7 @@
       made.className = 'duel-made';
       [0, 1].forEach((bi) => {
         const line = document.createElement('span');
-        line.className = 'duel-made-line';
+        line.className = 'duel-made-line' + (key === 'me' ? ' mine' : '');
         line.id = 'duelMade-' + oppId + '-' + key + '-' + cat + '-' + bi;
         made.appendChild(line);
       });
@@ -1087,9 +1087,14 @@
     [[me, 'me'], [duel.oppId, 'opp']].forEach(([pid, key]) => {
       const line = el('duelMade-' + duel.oppId + '-' + key + '-' + cat + '-' + bi);
       if (!line) return;
+      const strength = Math.max(0, Math.min(8, (r.evals[pid][cat][bi].score || [])[0] | 0));
       line.textContent = (bi === 0 ? 'A ' : 'B ') + r.evals[pid][cat][bi].category;
-      line.className = 'duel-made-line shown ' + (winner === pid ? 'won' : winner ? 'lost' : 'tied');
-      if ((r.evals[pid][cat][bi].score || [])[0] >= MONSTER_CATEGORY) line.classList.add('monster');
+      // Your own line is graded by what you actually made — dull for a high card, brighter
+      // and heavier the better it gets — so that in a felt holding four of these your eye
+      // has one thing to follow. The opponent's stays flat; outcome still sets the hue.
+      line.className = 'duel-made-line shown ' + (pid === me ? 'mine hand-s' + strength + ' ' : '')
+        + (winner === pid ? 'won' : winner ? 'lost' : 'tied');
+      if (strength >= MONSTER_CATEGORY) line.classList.add('monster');
     });
   }
 
@@ -1233,7 +1238,7 @@
     // One number, not a scoreline: what this duel is worth to you so far. "7 – 2" makes
     // you do the subtraction; the thing you actually care about is the +5.
     running.net += info.net;
-    const S = Snd(); if (S) S.settle(info.net);
+    const S = Snd(); if (S) S.settle(info.net, { split: !!info.split });
 
     const scoreEl = el('duelScore-' + duel.oppId);
     if (scoreEl) {

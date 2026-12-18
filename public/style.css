@@ -1403,9 +1403,42 @@ select:focus { border-color: var(--felt); }
 }
 .duel-made-line.shown { opacity: 1; }
 .duel-made-line.won { color: #a8dfb9; }
-.duel-made-line.lost { color: rgba(255, 255, 255, .45); }
-.duel-made-line.tied { color: rgba(255, 255, 255, .6); }
+.duel-made-line.lost { color: rgba(255, 255, 255, .42); }
+.duel-made-line.tied { color: rgba(255, 255, 255, .46); }
 .duel-made-line.monster { color: var(--accent); }
+
+/* Your own made hand, graded by what it is: a high card is dull grey, and the line gets
+   brighter and heavier the better the hand. A duel puts four of these on the felt at once
+   and they all used to look the same, so there was nothing for the eye to follow. Lightness
+   does the work rather than opacity — more opaque grey on dark felt just looks muddy —
+   and the outcome still sets the hue, so the two signals don't fight. */
+.duel-made-line.mine {
+  --lit: 56%;
+  font-size: .74rem;
+  font-weight: 600;
+  color: hsl(0 0% var(--lit));
+}
+.duel-made-line.mine.won  { color: hsl(138 42% var(--lit)); }
+.duel-made-line.mine.lost { color: hsl(0 0% var(--lit)); }
+.duel-made-line.mine.tied { color: hsl(45 16% var(--lit)); }
+
+/* The lightness values are solved, not picked: each grade targets a contrast ratio against
+   the felt's own measured green, rising 3.3 -> 7.0. Pure white on this felt is only 8.05:1,
+   so the ramp is fitted inside that ceiling rather than running out of room at the top. */
+.duel-made-line.mine.hand-s0 { --lit: 65%; font-weight: 600; }   /* high card   3.3:1 */
+.duel-made-line.mine.hand-s1 { --lit: 71%; font-weight: 600; }   /* pair        3.9 */
+.duel-made-line.mine.hand-s2 { --lit: 76%; font-weight: 700; }   /* two pair    4.5 */
+.duel-made-line.mine.hand-s3 { --lit: 81%; font-weight: 700; }   /* trips       5.1 */
+.duel-made-line.mine.hand-s4 { --lit: 85%; font-weight: 700; }   /* straight    5.7 */
+.duel-made-line.mine.hand-s5 { --lit: 89%; font-weight: 700; }   /* flush       6.3 */
+.duel-made-line.mine.hand-s6 { --lit: 94%; font-weight: 800; }   /* full house  7.0 */
+
+/* Quads and better can't win on contrast — at this brightness any gold washes out to white
+   on green, and white itself caps at 8.05:1. So they win on temperature instead: the only
+   warm line on the felt, and the brightest. The group's gold outline carries the rest. */
+.duel-made-line.mine.hand-s7,
+.duel-made-line.mine.hand-s8 { --lit: 92%; font-weight: 800; }
+.duel-made-line.mine.monster { color: hsl(45 95% var(--lit)); }  /* 7.35:1, warm */
 
 /* the hand that took the group stays up and lit; the one that lost goes back face down */
 .duel-group.kept {
@@ -1543,6 +1576,8 @@ select:focus { border-color: var(--felt); }
   .duel-hand-row, .duel-marks { gap: 4px; }
   .duel-boards { gap: var(--s3); }
   .duel-made { font-size: .6rem; }
+  .duel-made-line { font-size: .62rem; }
+  .duel-made-line.mine { font-size: .67rem; }
   .duel-group-cap { font-size: .54rem; }
   .duel-head { flex-wrap: wrap; gap: var(--s2); }
   .duel-score { font-size: 1rem; }
@@ -1559,6 +1594,8 @@ select:focus { border-color: var(--felt); }
   .duel-group-cards { gap: 3px; padding-top: 9px; }
   .duel-mark-result { font-size: .68rem; }
   .duel-made { font-size: .55rem; }
+  .duel-made-line { font-size: .55rem; }
+  .duel-made-line.mine { font-size: .6rem; }
   .duel-seat-name { font-size: .62rem; }
   .duel-board-cards .playing-card.played,
   .duel-group-cards .flip.played { transform: translateY(-6px); }

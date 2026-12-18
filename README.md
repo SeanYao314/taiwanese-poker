@@ -50,7 +50,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 315 assertions across the eleven suites. The first five have no dependencies at all
+That's 348 assertions across the eleven suites. The first five have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The five UI tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -267,9 +267,9 @@ What you hear, and when:
 
 | | cue |
 |---|---|
-| arranging | a soft tick per card placed, a two-note close when you lock |
+| arranging | a crisp tick per card set, a two-note close when you lock |
 | the runout | a card landing per board card, pitch creeping up so ten in a row read as one deal building |
-| the showdown | paper as each hand turns over; a thud as each group settles, lifting if you took it and falling if you didn't |
+| the showdown | paper as each hand turns over; a thud as each group settles, lifting if you took it and falling if you didn't — and a level two-note chord if it chopped |
 | a duel ends | one cue, shaped by who won and sized by the margin |
 | the hand ends | a win scaled by how big it was, a short fall if you lost, the fanfare for a homerun |
 | a tomato | a wet impact |
@@ -291,12 +291,48 @@ crossings. `tests/sound.test.js` keeps those measurements as assertions. Five pa
 | 4 | `flip` and `place` were pure hiss at ~5kHz: a wide band-pass passes the whole top end, where a closing low-pass gives paper |
 | 5 | the scenery was louder than the result — dealing a card beat a group settling, so the two were swapped |
 
+Two more rounds came later, after playing it:
+
+**The cards sounded like a drum.** A dealt card was a noise burst with a sine underneath,
+and the measurement was blunt about it: a fifth of the cue's energy sat below 200Hz and its
+single loudest component was a **145Hz tone**. Ten of those in a runout accumulated to 41%
+sub-bass — a bass pulse with ticks on top. A playing card weighs two grams and has no thud
+in it. It is now two events 9ms apart, the slip off the pack and the contact, with a 9ms
+dark edge for the point of contact and nothing below 200Hz or above 8kHz at all:
+
+| | before | after |
+|---|---|---|
+| energy below 200Hz | 20.9% | 0.3% |
+| energy above 8kHz | 7.5% | 0.1% |
+| loudest component | 145Hz | ~2000Hz |
+| a ten-card runout, below 200Hz | 40.6% | 1.0% |
+
+Getting there needed a second filter stage in the noise voice. A band-pass only sheds 6dB
+an octave, so a burst centred at 1.8kHz still leaks plainly audible energy at 10kHz — which
+is exactly the difference between a card and a hiss. There is now an explicit top cut that
+closes as the burst decays.
+
+**A chop sounded like a loss.** Both were a single low note of the same timbre — 140Hz
+against 167Hz, each with 99.9% of its energy below 200Hz. Measured side by side they were
+the same sound. A chop is now two notes a fifth apart struck together: level, with no slide
+in them, which is the one thing neither a win nor a loss ever does. A board each rolls the
+same chord 35ms apart, one per board. The same idea an octave up replaced the drawn-duel
+cue, which used to be the losing cue's second note played twice.
+
+Along the way the measurement rig had to be fixed twice, which is most of why the numbers
+can be trusted. Zero-crossing brightness could not tell a crisp card from a hiss, so it
+gained an FFT. Then the spectral centroid turned out to be dominated by bin count — a thin
+noise tail spread over thousands of linearly-spaced bins outvoting the component that
+actually carries the sound — so it gained a percentile rolloff instead. And since every cue
+is built from `Math.random()` noise through a randomly generated room, a single render is a
+sample rather than a measurement: everything is the median of five.
+
 The result is a ladder where loudness tracks meaning — the sounds you hear thirty times a
 hand sit under the ones you hear once:
 
 ```
-place 0.032 < flip 0.044 < deal 0.072 < settle 0.101 < duel 0.138
-      < splat 0.157 < win 0.274 < homerun 0.332
+place 0.031 < flip 0.052 < deal 0.072 < settle 0.100 < duel 0.137
+      < splat 0.177 < win 0.272 < homerun 0.331
 ```
 
 The worst pile-up the game can actually produce — a ten-card runout, three groups settling,
@@ -304,6 +340,38 @@ a duel verdict, a homerun and a tomato all at once — peaks at **0.436 with zer
 samples**. The test asserts that, asserts the ladder stays in order, asserts a card tick is
 bright and a thud is not, and asserts that muting produces real silence rather than a
 quieter sound.
+
+### Reading your own hand during a duel
+
+A duel puts four made-hand labels on the felt at once — yours and theirs, on two boards —
+and they all used to be the same size, weight and colour. There was nothing for the eye to
+follow, so you ended up reading the cards instead of the label.
+
+Your own label is now graded by what you actually made: dull grey at a high card, brighter
+and heavier the better the hand gets, up to near-white at a full house. The opponent's
+stays flat and a shade dimmer, so there is one bright thing on the felt rather than four
+equal ones.
+
+The lightness values are solved, not chosen. Each grade targets a contrast ratio against
+the felt's own green, sampled from a screenshot of the real thing — `rgb(11, 92, 59)`:
+
+```
+high card 3.3 : pair 3.9 : two pair 4.5 : trips 5.1
+  straight 5.7 : flush 6.3 : full house 7.0 : monster 7.3
+```
+
+Two things fell out of doing it by measurement. Pure white on this felt is only **8.05:1**,
+so the ramp had to be fitted inside that ceiling rather than running out of headroom at the
+top. And the gold accent that used to mark quads and straight flushes was measurably *worse*
+than plain bright grey — 3.8:1 against a full house's 7.0 — so the best hands in the game
+were the dimmest text on the felt. Any gold bright enough to fix that washes out to white
+anyway, so monsters now win on temperature instead: the only warm line on the table, and
+the brightest.
+
+Lightness carries the grade rather than opacity, because more-opaque grey on dark felt just
+looks muddy, and the outcome still sets the hue, so the two signals don't fight. The felt
+holds its size across every grade and at every breakpoint, including with the longest label
+the game can print on all six lines at once — which it didn't, at first, on a phone.
 
 ### Sorting your cards
 
