@@ -4,7 +4,7 @@
 // Throwing is purely cosmetic — it never touches a hand, the clock or the score — so what
 // matters is the gating: you cannot throw at someone who isn't actually slow, at someone
 // who has already locked, at yourself, or ten times a second. Those are the things that
-// would turn a joke into a way to grief a table.
+// would turn a joke into a way to grief a table. Three per player per hand is the ceiling.
 //
 // The thresholds are read from the environment so this runs in a couple of seconds rather
 // than waiting out the real 20 and 30.
@@ -130,6 +130,20 @@ async function waitForServer(url, timeoutMs = 20000) {
       code: created.code, playerId: created.playerId, token: created.token, targetId: joined.playerId })).ok,
       'and allowed again once the cooldown is up');
 
+    // --- and not more than three a round ---
+    const throwOne = () => post('/api/throw_tomato', {
+      code: created.code, playerId: created.playerId, token: created.token, targetId: joined.playerId });
+    await sleep(COOLDOWN + 120);
+    const third = await throwOne();
+    assert(third.ok && third.left === 0, 'the third lands, and the thrower is told that was the last');
+    await sleep(COOLDOWN + 120);
+    const fourth = await throwOne();
+    assert(!fourth.ok && /next hand/i.test(fourth.error), 'a fourth is refused until the next hand');
+    assert(b.of('tomato').length === 3, 'so the target gets three from one player, and no more');
+    const other = await post('/api/throw_tomato', {
+      code: created.code, playerId: joined.playerId, token: joined.token, targetId: created.playerId });
+    assert(other.ok && other.left === 2, 'the limit is per player: someone else still has theirs');
+
     // --- a locked seat is not holding anyone up ---
     const hand = b.of('your_hand')[0].payload.hand;
     await post('/api/lock_hand', { code: created.code, playerId: joined.playerId, token: joined.token,
@@ -139,6 +153,15 @@ async function waitForServer(url, timeoutMs = 20000) {
     assert(!(await post('/api/throw_tomato', {
       code: created.code, playerId: created.playerId, token: created.token, targetId: joined.playerId })).ok,
       'once they lock in, they stop being a target');
+
+    // --- the count refills with the next deal ---
+    const mine = a.of('your_hand')[0].payload.hand;
+    await post('/api/lock_hand', { code: created.code, playerId: created.playerId, token: created.token,
+      assignment: { one: [mine[0]], two: [mine[1], mine[2]], four: [mine[3], mine[4], mine[5], mine[6]] } });
+    await post('/api/next_hand', { code: created.code, playerId: created.playerId, token: created.token });
+    await sleep(AFTER + 200);
+    const refilled = await throwOne();
+    assert(refilled.ok && refilled.left === 2, 'a new hand brings three new tomatoes');
 
     a.close(); b.close();
 

@@ -17,7 +17,41 @@
     es.addEventListener('your_hand', (e) => handleYourHand(JSON.parse(e.data)));
     es.addEventListener('tomato', (e) => handleTomato(JSON.parse(e.data)));
     es.addEventListener('results', (e) => handleResults(JSON.parse(e.data)));
-    return es;
+    // A dropped connection retries by itself (readyState CONNECTING). CLOSED means it has
+    // stopped trying, but not why: a missing table, a proxy hiccup and simply leaving the
+    // page all look the same. Only the server saying so gives up your seat.
+    const mine = es;
+    es.onerror = async () => {
+      if (mine.readyState !== EventSource.CLOSED) return;
+      let seat = null;
+      try {
+        seat = await api('/api/check_seat', { code: state.code, playerId: state.playerId, token: state.token });
+      } catch (e) { /* unreachable, which is not an answer */ }
+      if (es !== mine) return;
+      if (seat && !seat.ok) {
+        forgetTable();
+        showScreen('landing');
+        landingError('That table has closed.');
+      } else {
+        setTimeout(() => { if (es === mine) connectStream(); }, 2000);
+      }
+    };
+  }
+
+  // Exactly one screen at a time. Each handler used to hide the screens it expected to be
+  // leaving, and none of them expected the landing page, so a reload mid-game showed
+  // Create Room and the table side by side.
+  const SCREENS = ['landing', 'lobby', 'game', 'results', 'practice'];
+  function showScreen(name) {
+    SCREENS.forEach((s) => el('screen-' + s).classList.toggle('hidden', s !== name));
+    const atTable = name === 'lobby' || name === 'game' || name === 'results';
+    el('btnMenu').classList.toggle('hidden', !atTable);
+    // In the lobby the code is already the page's heading, so the chip waits for play.
+    el('roomBadge').classList.toggle('hidden', !atTable || name === 'lobby');
+    if (atTable) {
+      el('roomCodeLabel').textContent = state.code;
+      hide('seatBanner');
+    }
   }
 
   const SUIT_SYMBOL = { s: '♠', h: '♥', d: '♦', c: '♣' };
@@ -92,6 +126,7 @@
     myHand: null,
     assignment: { one: [], two: [], four: [] },
     selectedCard: null,
+    targetSlot: null,   // touch only: the hand the next tapped card goes to
     locked: false
   };
   let revealInProgress = false;
@@ -134,6 +169,29 @@
     setSoundEnabled(soundEnabled);
     soundToggleBtn.addEventListener('click', () => setSoundEnabled(!soundEnabled));
   }
+
+  // ---------- theme ----------
+  // index.html sets data-theme before first paint; this only handles changing it.
+  const THEME_KEY = 'taiwanese-poker-theme';
+  const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => document.documentElement.dataset.theme === 'dark';
+  function setTheme(dark) {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const btn = el('btnThemeToggle');
+    btn.textContent = dark ? '☀️' : '🌙';
+    btn.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    btn.setAttribute('aria-pressed', String(dark));
+  }
+  setTheme(isDark());
+  el('btnThemeToggle').addEventListener('click', () => {
+    setTheme(!isDark());
+    try { localStorage.setItem(THEME_KEY, isDark() ? 'dark' : 'light'); } catch (e) { /* ignore */ }
+  });
+  // Until a side has been picked, keep following the device.
+  darkQuery.addEventListener('change', (ev) => {
+    try { if (localStorage.getItem(THEME_KEY)) return; } catch (e) { /* ignore */ }
+    setTheme(ev.matches);
+  });
 
   // ---------- card rendering ----------
   const RANK_WORD = { A: 'Ace', K: 'King', Q: 'Queen', J: 'Jack', T: 'Ten' };
@@ -191,6 +249,34 @@
     });
   }
 
+  // On a touch screen one tap places a card, the way ⌘/Ctrl-click does with a mouse. Cards
+  // fill the hands in order; tapping a hand first sends the next cards there instead.
+  // Judged per tap, so a laptop with a touch screen gets whichever suits the input used.
+  let touchInput = !!window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  function syncTouchHints() { document.body.classList.toggle('touch-input', touchInput); }
+  syncTouchHints();
+  document.addEventListener('pointerdown', (ev) => {
+    const touch = ev.pointerType !== 'mouse';
+    if (touch === touchInput) return;
+    touchInput = touch;
+    syncTouchHints();
+  }, true);
+  const placesAtOnce = (ev) => ev.metaKey || ev.ctrlKey || touchInput;
+
+  function nextOpenSlot(assignment, preferred, capacity = CAPACITY) {
+    const open = (slot) => assignment[slot].length < capacity[slot];
+    if (preferred && open(preferred)) return preferred;
+    return ['one', 'two', 'four'].find(open) || null;
+  }
+
+  // Marks the hand the next tap will fill. Only shown for touch (see .touch-input in CSS).
+  function markNextSlot(rootId, assignment, preferred, active) {
+    const next = active ? nextOpenSlot(assignment, preferred) : null;
+    el(rootId).querySelectorAll('.slot').forEach((n) => {
+      n.classList.toggle('next-tap', (n.dataset.slot || n.dataset.rslot) === next);
+    });
+  }
+
   function cardRow(cards, opts = {}) {
     const wrap = document.createElement('div');
     // Styled by the .card-row rule rather than inline: an inline display beats every
@@ -213,6 +299,39 @@
   }
   function clearSession() {
     localStorage.removeItem(STORAGE_KEY);
+  }
+  function forgetTable() {
+    clearSession();
+    clearRevealTimers();
+    stopTomatoTick();
+    if (es) { es.close(); es = null; }
+    state.code = state.playerId = state.token = state.room = null;
+    hide('seatBanner');
+  }
+  // Sitting down at a table. The URL is cleaned so that a reload goes back to this table
+  // and not to whatever ?join= link first brought you here.
+  function takeSeat(res, name) {
+    state.code = res.code; state.playerId = res.playerId; state.token = res.token; state.name = name;
+    saveSession();
+    history.replaceState(null, '', location.pathname);
+    hide('landingError');
+    connectStream();
+    enterLobby();
+  }
+
+  // The hand you are part-way through arranging, kept for this tab only, so a reload does
+  // not hand your seven cards back unsorted.
+  const DRAFT_KEY = 'taiwanese-poker-draft';
+  function saveDraft() {
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ hand: state.myHand, assignment: state.assignment }));
+    } catch (e) { /* storage unavailable: a reload just starts the arrangement over */ }
+  }
+  function draftFor(hand) {
+    try {
+      const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+      return d && d.hand.join() === hand.join() ? d.assignment : null;
+    } catch (e) { return null; }
   }
 
   // ---------- landing ----------
@@ -239,10 +358,7 @@
     const bots = Number(el('createBots').value) || 0;
     const res = await api('/api/create_room', { name, maxPlayers, bots });
     if (!res.ok) return landingError(res.error);
-    state.code = res.code; state.playerId = res.playerId; state.token = res.token; state.name = name;
-    saveSession();
-    connectStream();
-    enterLobby();
+    takeSeat(res, name);
   });
 
   el('btnJoin').addEventListener('click', async () => {
@@ -251,23 +367,14 @@
     if (!code) return landingError('Enter a room code.');
     const res = await api('/api/join_room', { code, name });
     if (!res.ok) return landingError(res.error);
-    state.code = res.code; state.playerId = res.playerId; state.token = res.token; state.name = name;
-    saveSession();
-    connectStream();
-    enterLobby();
+    takeSeat(res, name);
   });
 
   // ---------- lobby ----------
   function enterLobby() {
-    el('roomCodeLabel').textContent = state.code;
     el('lobbyCode').textContent = state.code;
-    // The lobby's whole job is "here is the code, share it", and it says so in a heading
-    // the size of a title. The header chip repeating it six inches away is just noise, so
-    // it waits: it earns its place once play starts and that heading is gone.
-    hide('roomBadge');
     el('shareLink').value = `${location.origin}/?join=${state.code}`;
-    ['landing', 'lobby'].forEach((s) => (s === 'lobby' ? show : hide)('screen-' + s));
-    hide('screen-game'); hide('screen-results');
+    showScreen('lobby');
   }
 
   el('btnCopyLink').addEventListener('click', () => {
@@ -405,13 +512,94 @@
     } else if (room.phase === 'arranging') {
       // Keep the header honest even if a state update lands after the screen was rendered.
       el('handNumber').textContent = room.handNumber;
+      if (sittingOut()) { stopReveal(); showScreen('game'); }
+      renderSitOut();
       updateLockStatus();
     } else if (room.phase === 'results') {
+      renderReadyBar();
       if (revealInProgress) return; // don't let a late room_state event show the button mid-reveal
-      const isHost = room.hostId === state.playerId;
-      if (isHost) show('btnNextHand'); else hide('btnNextHand');
+      renderNextHandButton();
     }
   }
+
+  function mySeat() {
+    return state.room ? state.room.players.find((p) => p.id === state.playerId) : null;
+  }
+  function sittingOut() {
+    const me = mySeat();
+    return !!me && me.sittingOut;
+  }
+
+  // Not dealt in: the table strip stays, the arranger makes way for one line of explanation.
+  function renderSitOut() {
+    const out = sittingOut();
+    el('gameArranger').classList.toggle('hidden', out);
+    el('sitOutNote').classList.toggle('hidden', !out);
+  }
+
+  // Up to two people, the host deals. With more, the ready check does.
+  function renderNextHandButton() {
+    const hostDeals = state.room && !state.room.readyCheck && state.room.hostId === state.playerId;
+    el('btnNextHand').classList.toggle('hidden', !hostDeals);
+  }
+
+  // ---------- ready check ----------
+  let readyTick = null;
+
+  function readyMsLeft() {
+    if (!state.room || state.room.readyLeftMs == null) return null;
+    return Math.max(0, state.room.readyLeftMs - (Date.now() - state.roomStateAt));
+  }
+
+  function renderReadyBar() {
+    const room = state.room;
+    const on = !!room && room.phase === 'results' && room.readyCheck;
+    el('readyBar').classList.toggle('hidden', !on);
+    clearInterval(readyTick);
+    if (!on) return;
+    const me = mySeat();
+    el('readyBox').checked = !!me && me.ready;
+
+    const seats = el('readySeats');
+    seats.innerHTML = '';
+    room.players.filter((p) => !p.isBot).forEach((p) => {
+      const chip = document.createElement('span');
+      chip.className = 'seat-chip' + (p.ready ? ' locked' : '');
+      const name = document.createElement('span');
+      name.className = 'seat-name';
+      name.textContent = p.id === state.playerId ? 'You' : p.name;
+      const mark = document.createElement('span');
+      mark.className = 'seat-state';
+      mark.textContent = p.ready ? '✓' : p.connected ? '…' : 'offline';
+      chip.append(name, mark);
+      seats.appendChild(chip);
+    });
+
+    const paint = () => {
+      const left = readyMsLeft();
+      const ready = !!me && me.ready;
+      let text = 'Tick when you want the next hand.';
+      if (left !== null) {
+        const s = Math.ceil(left / 1000);
+        text = ready ? `Next hand in ${s}s, or as soon as everyone is ready.`
+          : `Next hand in ${s}s. Tick to be dealt in, or sit this one out.`;
+      } else if (ready) {
+        text = 'Waiting for one more player.';
+      }
+      el('readyText').textContent = text;
+      el('readyBar').classList.toggle('urgent', left !== null && !ready);
+    };
+    paint();
+    if (readyMsLeft() !== null) readyTick = setInterval(paint, 250);
+  }
+
+  el('readyBox').addEventListener('change', async (ev) => {
+    const res = await api('/api/ready', {
+      code: state.code, playerId: state.playerId, token: state.token, ready: ev.target.checked
+    });
+    // The hand can start in the instant between the tick and the server hearing it.
+    if (!res.ok) renderReadyBar();
+  });
 
   // ---------- arranging ----------
   function liveCapacity() {
@@ -419,15 +607,17 @@
   }
 
   function handleYourHand({ hand, assignment }) {
-    // Play has started, so the lobby heading is gone and the chip is now the only place
-    // the room code lives.
-    show('roomBadge');
+    stopReveal();   // the next hand can start while you are still watching the last one
     state.myHand = hand;
     state.locked = !!assignment;
-    state.assignment = assignment ? deepCopy(assignment) : { one: [], two: [], four: [] };
+    // The server re-sends your hand whenever the connection comes back, which on a phone is
+    // every time the screen wakes. Until it is locked, your own copy is the current one.
+    state.assignment = deepCopy(assignment || draftFor(hand) || { one: [], two: [], four: [] });
     state.selectedCard = null;
-    hide('screen-lobby'); hide('screen-results');
-    show('screen-game');
+    state.targetSlot = null;
+    hide('gameError');
+    showScreen('game');
+    renderSitOut();
     renderGame();
   }
 
@@ -439,6 +629,7 @@
   }
 
   function renderGame() {
+    saveDraft();
     el('handNumber').textContent = state.room ? state.room.handNumber : '';
 
     el('slotTitleOne').textContent = '1-Card Hand';
@@ -456,6 +647,7 @@
           cardNode.addEventListener('click', () => {
             state.assignment[slot] = state.assignment[slot].filter((x) => x !== c);
             state.selectedCard = null;
+            state.targetSlot = slot;   // taking a card out usually means swapping it
             renderGame();
           });
         }
@@ -464,6 +656,7 @@
       fillSlotGhosts(container, state.assignment[slot].length, cap[slot]);
     });
     markDropTargets('gameSlots', state.assignment, !disabled && !!state.selectedCard, cap);
+    markNextSlot('gameSlots', state.assignment, state.targetSlot, !disabled);
     setTrayHint('gameTrayHint', !disabled
       && !state.assignment.one.length && !state.assignment.two.length && !state.assignment.four.length);
 
@@ -479,8 +672,8 @@
         const cardNode = cardEl(c);
         if (state.selectedCard === c) cardNode.classList.add('selected');
         cardNode.addEventListener('click', (ev) => {
-          if (ev.metaKey || ev.ctrlKey) {
-            placeInFirstOpenSlot(state.assignment, c, cap);
+          if (placesAtOnce(ev)) {
+            placeInFirstOpenSlot(state.assignment, c, touchInput && state.targetSlot);
             { const S = Snd(); if (S) S.place(); }
             state.selectedCard = null;
             renderGame();
@@ -497,7 +690,10 @@
       slotDiv.onclick = (ev) => {
         if (disabled) return;
         const slot = slotDiv.dataset.slot;
-        if (!state.selectedCard) return;
+        if (!state.selectedCard) {
+          if (touchInput) { state.targetSlot = slot; renderGame(); }
+          return;
+        }
         if (state.assignment[slot].length >= cap[slot]) return;
         state.assignment[slot].push(state.selectedCard);
         { const S = Snd(); if (S) S.place(); }
@@ -518,23 +714,20 @@
 
   function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
-  // ⌘/Ctrl+click a tray card to skip the select-then-click-a-slot dance — drops it
-  // straight into the first slot (left to right: 1-card, 2-card, 4-card) that still has
-  // room. No-ops if every slot is already full. Shared by the live game and Practice
-  // Mode, each with their own separate assignment object.
-  function placeInFirstOpenSlot(assignment, card, capacity = CAPACITY) {
-    for (const slot of ['one', 'two', 'four']) {
-      if (assignment[slot].length < capacity[slot]) {
-        assignment[slot].push(card);
-        return true;
-      }
-    }
-    return false;
+  // Tap or ⌘/Ctrl+click a tray card to skip the select-then-click-a-slot dance: it drops
+  // straight into the preferred slot, or the first (1-card, 2-card, 4-card) with room.
+  // No-ops if every slot is full. Shared by the live game and Practice Mode, each with
+  // their own separate assignment object.
+  function placeInFirstOpenSlot(assignment, card, preferred) {
+    const slot = nextOpenSlot(assignment, preferred);
+    if (slot) assignment[slot].push(card);
+    return !!slot;
   }
 
   el('btnClear').addEventListener('click', () => {
     state.assignment = { one: [], two: [], four: [] };
     state.selectedCard = null;
+    state.targetSlot = null;
     renderGame();
   });
 
@@ -555,8 +748,9 @@
   function updateLockStatus() {
     if (!state.room) return;
     const players = state.room.players;
-    const lockedCount = players.filter((p) => p.locked).length;
-    el('lockStatus').textContent = `${lockedCount}/${players.length} locked`;
+    const playing = players.filter((p) => !p.sittingOut);
+    const lockedCount = playing.filter((p) => p.locked).length;
+    el('lockStatus').textContent = `${lockedCount}/${playing.length} locked`;
 
     // Who the table is actually waiting on. Without this a bot solving its hand looks
     // identical to a human who wandered off, which is exactly the moment the game feels
@@ -575,7 +769,9 @@
 
       const status = document.createElement('span');
       status.className = 'seat-state';
-      if (p.locked) {
+      if (p.sittingOut) {
+        status.textContent = 'sitting out';
+      } else if (p.locked) {
         status.textContent = '✓';
       } else if (thinking) {
         const dots = document.createElement('span');
@@ -593,13 +789,14 @@
 
       // Once a seat has sat on its hand past the threshold, everyone else gets the option
       // to say so. Purely cosmetic — it never touches the hand, the clock or the score.
-      if (!p.locked && p.id !== state.playerId && tomatoesUnlocked()) {
+      const left = tomatoesLeft();
+      if (!p.locked && !p.sittingOut && p.id !== state.playerId && tomatoesUnlocked() && left > 0) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'seat-tomato';
-        btn.title = 'Throw a tomato at ' + p.name;
-        btn.setAttribute('aria-label', 'Throw a tomato at ' + p.name);
-        btn.textContent = '🍅';
+        btn.title = `Throw a tomato at ${p.name} (${left} left this round)`;
+        btn.setAttribute('aria-label', btn.title);
+        btn.textContent = '🍅'.repeat(left);
         btn.addEventListener('click', () => throwTomatoAt(p.id, btn));
         chip.appendChild(btn);
       }
@@ -613,6 +810,11 @@
   // the button appears for the whole table at the same moment rather than whenever each
   // client happened to start counting.
   let tomatoTick = null;
+
+  function tomatoesLeft() {
+    const me = mySeat();
+    return me ? me.tomatoesLeft : 0;
+  }
 
   function tomatoesUnlocked() {
     if (!state.room || state.room.phase !== 'arranging') return false;
@@ -634,7 +836,7 @@
       if (!state.room || state.room.phase !== 'arranging') { stopTomatoTick(); return; }
       const strip = el('seatStatus');
       const already = strip && strip.querySelector('.seat-tomato');
-      if (tomatoesUnlocked() && !already) updateLockStatus();
+      if (tomatoesUnlocked() && tomatoesLeft() > 0 && !already) updateLockStatus();
     }, 1000);
   }
   function stopTomatoTick() {
@@ -647,6 +849,11 @@
       code: state.code, playerId: state.playerId, token: state.token, targetId
     });
     if (res && !res.ok && res.error) showTomatoToast(res.error);
+    if (res && res.ok && mySeat()) {
+      mySeat().tomatoesLeft = res.left;
+      // Redrawn once the cooldown is up, so the button is not swapped for a live one early.
+      setTimeout(updateLockStatus, 1200);
+    }
   }
 
   function showTomatoToast(text) {
@@ -717,10 +924,30 @@
   });
 
   function handleResults(results) {
+    // Re-sent when a dropped connection comes back. If this hand is already on screen,
+    // leave it alone rather than starting the showdown again.
+    const seen = state.lastResults && state.lastResults.handNumber === results.handNumber
+      && !el('screen-results').classList.contains('hidden');
     state.lastResults = results;
-    hide('screen-game'); hide('screen-lobby');
-    show('screen-results');
+    showScreen('results');
+    if (seen) return;
+    // A reload lands on the result, and so does anyone who sat the hand out: the showdown
+    // is your duels, and they had none.
+    const played = results.players.some((p) => p.id === state.playerId);
+    if (results.snapshot || !played) {
+      stopReveal();
+      resetResultsScreen(results);
+      fastForwardResults(results, { silent: true });
+      return;
+    }
     startResultsReveal(results);
+  }
+
+  function stopReveal() {
+    clearRevealTimers();
+    revealInProgress = false;
+    hide('btnSkipReveal');
+    hide('revealStatus');
   }
 
   function clearRevealTimers() {
@@ -1551,7 +1778,7 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  function showHomerunBanner(r, nameById) {
+  function showHomerunBanner(r, nameById, opts = {}) {
     const banner = el('homerunBanner');
     banner.textContent = '';
     r.homeruns.forEach((h, i) => {
@@ -1573,10 +1800,10 @@
       head.querySelector('.pname').after(tag);
     });
 
-    if (r.homeruns.some((h) => h.winner === state.playerId)) { const S = Snd(); if (S) S.homerun(); }
+    if (!opts.silent && r.homeruns.some((h) => h.winner === state.playerId)) { const S = Snd(); if (S) S.homerun(); }
   }
 
-  function finishReveal(r) {
+  function finishReveal(r, opts = {}) {
     revealInProgress = false;
     hide('revealStatus');
     hide('btnSkipReveal');
@@ -1587,11 +1814,12 @@
     r.players.forEach((p) => updatePlayerScore(p.id, r.pointsThisHand[p.id]));
 
     const table = el('scoreboard');
-    const sorted = [...r.players].sort((a, b) => r.cumulative[b.id] - r.cumulative[a.id]);
+    const dealtIn = new Set(r.players.map((p) => p.id));
+    const sorted = [...r.players, ...(r.satOut || [])].sort((a, b) => r.cumulative[b.id] - r.cumulative[a.id]);
     table.innerHTML = '<tr><th>Player</th><th>This Hand</th><th>Total</th></tr>' + sorted.map((p) => `
       <tr>
         <td>${escapeHtml(p.name)}${p.id === state.playerId ? ' (you)' : ''}</td>
-        <td>${fmtSigned(r.pointsThisHand[p.id])}</td>
+        <td>${dealtIn.has(p.id) ? fmtSigned(r.pointsThisHand[p.id]) : '<span class="sat-out">sat out</span>'}</td>
         <td><strong>${fmtSigned(r.cumulative[p.id])}</strong></td>
       </tr>
     `).join('');
@@ -1606,16 +1834,15 @@
     const mine = r.pointsThisHand[state.playerId] || 0;
     const biggest = Math.max(1, ...r.players.map((p) => Math.abs(r.pointsThisHand[p.id] || 0)));
     const S = Snd();
-    if (S && !wonHomerun) {
+    if (S && !wonHomerun && !opts.silent) {
       if (mine > 0) S.win(Math.abs(mine) / biggest);
       else if (mine < 0) S.lose(Math.abs(mine) / biggest);
     }
 
-    const isHost = state.room && state.room.hostId === state.playerId;
-    if (isHost) show('btnNextHand'); else hide('btnNextHand');
+    renderNextHandButton();
   }
 
-  function fastForwardResults(r) {
+  function fastForwardResults(r, opts = {}) {
     // Skipping mid-duel shouldn't leave half-played duels on screen: finish them all
     // instantly (silently — no sounds or animations for a skip), then show the detail.
     // Slow mode shows one duel at a time on the felt and clears it at the end anyway, so
@@ -1625,8 +1852,8 @@
 
     renderFullDetail(r);
     const hasHomerun = !!(r.homeruns && r.homeruns.length > 0);
-    if (hasHomerun) showHomerunBanner(r, nameMapFor(r)); else hide('homerunBanner');
-    finishReveal(r);
+    if (hasHomerun) showHomerunBanner(r, nameMapFor(r), opts); else hide('homerunBanner');
+    finishReveal(r, opts);
   }
 
   function fmtSigned(n) { return (n > 0 ? '+' : '') + n; }
@@ -1712,8 +1939,7 @@
   }
 
   async function startPractice() {
-    hide('screen-landing');
-    show('screen-practice');
+    showScreen('practice');
     el('practiceEvPanel').classList.add('hidden');
     el('practiceSlots').querySelectorAll('.slot-cards').forEach((n) => (n.innerHTML = ''));
     el('pTray').innerHTML = '<div class="hint">Loading opponent pool…</div>';
@@ -1795,6 +2021,7 @@
         cardNode.addEventListener('click', () => {
           practice.assignment[slot] = practice.assignment[slot].filter((x) => x !== c);
           practice.selectedCard = null;
+          practice.targetSlot = slot;
           renderPracticeArranger();
         });
         container.appendChild(cardNode);
@@ -1802,6 +2029,7 @@
       fillSlotGhosts(container, practice.assignment[slot].length, CAPACITY[slot]);
     });
     markDropTargets('practiceSlots', practice.assignment, !!practice.selectedCard);
+    markNextSlot('practiceSlots', practice.assignment, practice.targetSlot, true);
     setTrayHint('practiceTrayHint', !practice.assignment.one.length
       && !practice.assignment.two.length && !practice.assignment.four.length);
 
@@ -1811,8 +2039,8 @@
       const cardNode = cardEl(c);
       if (practice.selectedCard === c) cardNode.classList.add('selected');
       cardNode.addEventListener('click', (ev) => {
-        if (ev.metaKey || ev.ctrlKey) {
-          placeInFirstOpenSlot(practice.assignment, c);
+        if (placesAtOnce(ev)) {
+          placeInFirstOpenSlot(practice.assignment, c, touchInput && practice.targetSlot);
           practice.selectedCard = null;
           renderPracticeArranger();
           return;
@@ -1826,7 +2054,10 @@
     document.querySelectorAll('#practiceSlots .slot').forEach((slotDiv) => {
       slotDiv.onclick = () => {
         const slot = slotDiv.dataset.slot;
-        if (!practice.selectedCard) return;
+        if (!practice.selectedCard) {
+          if (touchInput) { practice.targetSlot = slot; renderPracticeArranger(); }
+          return;
+        }
         if (practice.assignment[slot].length >= CAPACITY[slot]) return;
         practice.assignment[slot].push(practice.selectedCard);
         practice.selectedCard = null;
@@ -1851,6 +2082,7 @@
     if (!practice) return;
     practice.assignment = { one: [], two: [], four: [] };
     practice.selectedCard = null;
+    practice.targetSlot = null;
     renderPracticeArranger();
   });
 
@@ -2545,16 +2777,14 @@
   }
 
   el('btnPracticeStart').addEventListener('click', () => {
-    hide('screen-landing');
-    show('screen-practice');
+    showScreen('practice');
     setPracticeMode('explore');
   });
   el('btnPracticeNewHand').addEventListener('click', () => { startPractice(); });
   el('btnPracticeBack').addEventListener('click', () => {
     rapid = null;
     practiceMode = 'explore';
-    hide('screen-practice');
-    show('screen-landing');
+    showScreen('landing');
   });
   document.querySelectorAll('#practiceModeRow .rapid-mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => setPracticeMode(btn.dataset.practiceMode));
@@ -3119,11 +3349,9 @@
     }
   }
 
-  function rapidPlaceFirstOpen(quiz, card) {
-    for (const slot of RAPID_CATS) {
-      if (quiz.assignment[slot].length < CAPACITY[slot]) { rapidPlace(quiz, card, slot); return true; }
-    }
-    return false;
+  function rapidPlaceFirstOpen(quiz, card, preferred) {
+    const slot = nextOpenSlot(quiz.assignment, preferred);
+    return !!slot && rapidPlace(quiz, card, slot);
   }
 
   function rapidArrangeComplete(quiz) {
@@ -3142,6 +3370,7 @@
             ev.stopPropagation();
             rapidUnplace(quiz, c);
             quiz.selected = null;
+            quiz.targetSlot = slot;
             renderRapidDrill();
           });
         }
@@ -3150,6 +3379,7 @@
       fillSlotGhosts(container, quiz.assignment[slot].length, CAPACITY[slot]);
     });
     markDropTargets('rapidSlots', quiz.assignment, !quiz.answered && !!quiz.selected);
+    markNextSlot('rapidSlots', quiz.assignment, quiz.targetSlot, !quiz.answered);
 
     const tray = el('rTray');
     tray.innerHTML = '';
@@ -3167,8 +3397,8 @@
         num.textContent = String(i + 1);
         node.appendChild(num);
         node.addEventListener('click', (ev) => {
-          if (ev.metaKey || ev.ctrlKey) {
-            rapidPlaceFirstOpen(quiz, c);
+          if (placesAtOnce(ev)) {
+            rapidPlaceFirstOpen(quiz, c, touchInput && quiz.targetSlot);
             quiz.selected = null;
           } else {
             quiz.selected = quiz.selected === c ? null : c;
@@ -3181,7 +3411,11 @@
 
     document.querySelectorAll('#rapidSlots .slot').forEach((slotDiv) => {
       slotDiv.onclick = () => {
-        if (quiz.answered || !quiz.selected) return;
+        if (quiz.answered) return;
+        if (!quiz.selected) {
+          if (touchInput) { quiz.targetSlot = slotDiv.dataset.rslot; renderRapidDrill(); }
+          return;
+        }
         if (rapidPlace(quiz, quiz.selected, slotDiv.dataset.rslot)) quiz.selected = null;
         renderRapidDrill();
       };
@@ -3825,14 +4059,21 @@
   if (joinParam) el('joinCode').value = joinParam.toUpperCase();
   if (joinParam) document.querySelector('.tab-btn[data-tab="join"]').click();
 
+  // A reload goes straight back to your table. The two times it doesn't are when you asked
+  // for the menu, or followed a link to a different table; then the way back is a button.
   const saved = loadSession();
-  if (saved && saved.code && saved.playerId && saved.token) {
+  function returnToTable() {
     state.code = saved.code; state.playerId = saved.playerId; state.token = saved.token; state.name = saved.name;
-    let succeeded = false;
-    const stream = connectStream();
-    stream.addEventListener('room_state', () => { succeeded = true; }, { once: true });
-    stream.onerror = () => {
-      if (!succeeded) { clearSession(); state.code = null; state.playerId = null; state.token = null; stream.close(); }
-    };
+    history.replaceState(null, '', location.pathname);
+    hide('landingError');
+    connectStream();
+  }
+  el('btnMenu').addEventListener('click', () => { location.href = location.pathname + '?menu'; });
+  if (saved && saved.code && saved.playerId && saved.token) {
+    el('seatBannerCode').textContent = saved.code;
+    show('seatBanner');
+    el('btnReturn').addEventListener('click', returnToTable);
+    const elsewhere = params.has('menu') || (joinParam && joinParam.toUpperCase() !== saved.code);
+    if (!elsewhere) returnToTable();
   }
 })();

@@ -42,6 +42,8 @@ node tests/eval5i.test.js         # dependency-free: all 2,598,960 hands, both e
 node tests/bot.test.js            # dependency-free: GTO bot split quality
 node tests/bots_api.test.js       # dependency-free: bot seats over real HTTP + SSE
 node tests/tomato_api.test.js     # dependency-free: who may throw a tomato, at whom, how often
+node tests/ready_api.test.js      # dependency-free: the ready check, who is dealt in and who sits out
+node tests/table_ui.test.js       # reloading, touch, dark mode, ready check, tomato limit (Chromium)
 node tests/sound.test.js          # renders every cue offline and measures it (Chromium)
 node tests/duel_reveal.test.js    # slow showdown: duel maths + flourish tiers (Chromium)
 node tests/ui_coherence.test.js   # design tokens, one segmented control, focus, affordances
@@ -50,9 +52,9 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 348 assertions across the eleven suites. The first five have no dependencies at all
+That's 427 assertions across the thirteen suites. The first six have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
-The five UI tests need `playwright` with a Chromium available and also start/stop their own
+The seven browser tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
 
 ## How the game works
@@ -60,9 +62,32 @@ server; if playwright isn't installed they skip themselves rather than failing.
 1. One player creates a room (picks a max player count, 2–4, and optionally some GTO bots to fill seats) and gets a 4-character room code plus a shareable link.
 2. Others join with that code from the landing page's "Join Room" tab.
 3. Once at least 2 seats are filled — humans, bots, or a mix — the host clicks **Start Game** and everyone is privately dealt 7 cards.
-4. Each player clicks a card to select it, then clicks the hand box to place it there (click a placed card to send it back). **Lock Hand** becomes available once every card is assigned.
+4. Each player clicks a card to select it, then clicks the hand box to place it there (click a placed card to send it back). On a touch screen one tap places the card; tap a hand first to choose where the next ones go. **Lock Hand** becomes available once every card is assigned.
 5. Once everyone has locked, both boards are revealed automatically along with every comparison, points for the hand (homerun scoring always included), and a running scoreboard. You choose how that reveal is paced — see **Showdown pace** below.
-6. The host clicks **Deal Next Hand** to continue; cumulative scores persist for the room's session.
+6. With one or two people at the table, the host clicks **Deal Next Hand**. With three or more, the next hand starts on a **ready check** (below). Cumulative scores persist for the room's session.
+
+### The ready check
+
+With three or more people (bots don't count), everyone gets a **Ready for next hand** box on
+the results page, usable while the showdown is still playing. The first tick starts a
+10-second clock for the others:
+
+- If everyone ticks, the hand starts right away.
+- If the clock runs out, it starts with whoever ticked. The rest sit out that one hand: no
+  cards, no points either way, still on the scoreboard, and asked again after it.
+- If only one person has ticked and there are no bots, the table waits for a second.
+
+Someone who drops off for a moment still gets the full countdown. Someone offline longer than
+that isn't waited for, and a tick from a player who has since left doesn't get dealt a hand
+nobody will play. The length is `READY_MS` in `server.js`.
+
+### Leaving and coming back
+
+A reload returns you straight to your table, in whatever state it is in: the lobby, your hand
+with the cards you had already placed, or the finished result. **Menu** in the header goes to
+the front page without giving up your seat, and the front page then offers **Return to table**.
+A seat is only forgotten when the server confirms the table is gone, or when you create or join
+another.
 
 Rooms and scores live in server memory only — restarting the server clears everything. That's fine for a casual game night; see below if you want persistence.
 
@@ -201,7 +226,8 @@ they pile on, one after another, all aimed at whoever is holding the hand up.
 It is purely cosmetic. A tomato never touches a hand, the clock or the score, so the only
 things worth guarding are the ones that would turn a joke into a way to grief a table, and
 the server owns all of them: you can't throw at someone who isn't actually slow, at someone
-who has already locked in, at yourself, or more than once every 1.2 seconds. The threshold
+who has already locked in, at yourself, more than once every 1.2 seconds, or more than
+**three times a round**. The button shows how many you have left. The threshold
 goes out with room state (`arrangingMs` / `tomatoAfterMs`) so every client agrees on the
 moment a seat becomes fair game, rather than each one running its own clock from whenever
 it happened to render.
@@ -781,6 +807,20 @@ Every button also gained hover and `:active` feedback, inputs and selects became
 material instead of white-bordered-vs-browser-grey, and `prefers-reduced-motion` went from
 covering one animation to covering all nine.
 
+### Dark mode
+
+The button in the header switches theme; until it is used, the page follows the device. The
+whole theme is one `:root[data-theme="dark"]` block of token values, set before first paint so
+a dark page never flashes white. Playing cards keep a pale face, because all four suit colours
+have to read on it. `tests/table_ui.test.js` checks the contrast of every piece of text on
+every screen in the dark.
+
+### On a phone
+
+One tap places a card, in the hand marked green. The 1- and 2-card hands sit side by side so
+that the hands and your cards fit on one screen, and the card tray keeps its height so nothing
+moves under your finger as it empties.
+
 ### Restraint
 
 Three things the interface stopped doing, because the best version of each was less of it:
@@ -943,6 +983,8 @@ tests/poker.test.js      Dependency-free sanity tests (run with `node tests/poke
 tests/bot.test.js        Dependency-free bot split-quality tests
 tests/bots_api.test.js   Dependency-free bot-seat tests over real HTTP + SSE
 tests/tomato_api.test.js Tomato gating over real HTTP + SSE (dependency-free)
+tests/ready_api.test.js  Ready-check rules over real HTTP + SSE (dependency-free)
+tests/table_ui.test.js   Reload, touch, dark mode, ready check, tomatoes (real Chromium)
 tests/sound.test.js      Every cue rendered offline and measured (real Chromium)
 tests/eval5i.test.js     Exhaustive proof that eval5i matches evaluate5 over all 2,598,960
                          five-card hands (dependency-free, ~20s)

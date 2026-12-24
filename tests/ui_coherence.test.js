@@ -167,7 +167,7 @@ async function waitForServer(url, timeoutMs = 20000) {
     await page.click('#btnPracticeClear');
     const hint0 = await page.evaluate(() => {
       const n = document.getElementById('practiceTrayHint');
-      return n ? { text: n.textContent.trim(), spent: n.classList.contains('spent') } : null;
+      return n ? { text: n.innerText.trim(), spent: n.classList.contains('spent') } : null;
     });
     assert(hint0 && !hint0.spent, 'the arranging hint is shown while the hand is untouched');
     assert(hint0.text.length < 70,

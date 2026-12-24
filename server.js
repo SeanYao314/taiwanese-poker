@@ -16,6 +16,12 @@ const Bot = require('./lib/bot.js');
 const TOMATO_AFTER_MS = Number(process.env.TOMATO_AFTER_MS) || 20000;
 const BOT_TOMATO_AFTER_MS = Number(process.env.BOT_TOMATO_AFTER_MS) || 30000;
 const TOMATO_COOLDOWN_MS = Number(process.env.TOMATO_COOLDOWN_MS) || 1200;
+const TOMATOES_PER_ROUND = 3;   // per player, per hand
+
+// With three or more people at the table, the next hand waits for a ready check instead of
+// the host's button. The first person to tick the box starts this clock; anyone who has not
+// ticked when it runs out sits out one hand and is asked again after it.
+const READY_MS = Number(process.env.READY_MS) || 10000;
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -73,10 +79,14 @@ function makePlayer({ name, isBot = false }) {
     isBot,
     sseRes: null,
     connected: false,
+    offlineSince: 0,
     hand: null,
     assignment: null,
     locked: false,
-    thinking: false
+    thinking: false,
+    ready: false,        // ticked "ready" for the next hand (results phase only)
+    sittingOut: false,   // at the table, but not dealt into the current hand
+    tomatoes: 0          // thrown this hand
   };
 }
 
@@ -103,8 +113,16 @@ function makeRoomCode() {
 
 function publicPlayer(p) {
   return { id: p.id, name: p.name, connected: p.connected, locked: p.locked,
-    isBot: !!p.isBot, thinking: !!p.thinking };
+    isBot: !!p.isBot, thinking: !!p.thinking,
+    ready: !!p.ready, sittingOut: !!p.sittingOut,
+    tomatoesLeft: Math.max(0, TOMATOES_PER_ROUND - p.tomatoes) };
 }
+
+// Everyone who was dealt into the current hand.
+const inHand = (room) => room.players.filter((p) => !p.sittingOut);
+
+// "More than two people" means people: one human and three bots have nobody to wait for.
+const usesReadyCheck = (room) => room.players.filter((p) => !p.isBot).length > 2;
 
 // Milliseconds the table has been waiting on the current hand. Sent with room state so
 // every client agrees on when a seat has been slow, rather than each one running its own
@@ -125,7 +143,11 @@ function publicRoomState(room) {
     players: room.players.map(publicPlayer),
     cumulative: room.cumulative,
     arrangingMs: arrangingMs(room),
-    tomatoAfterMs: TOMATO_AFTER_MS
+    tomatoAfterMs: TOMATO_AFTER_MS,
+    readyCheck: usesReadyCheck(room),
+    readyMs: READY_MS,
+    // Remaining rather than a timestamp, so a client with a wrong clock still counts down right.
+    readyLeftMs: room.readyDeadline ? Math.max(0, room.readyDeadline - Date.now()) : null
   };
 }
 
@@ -168,7 +190,7 @@ function scheduleBotTomatoes(room) {
   room.botTomatoTimer = setTimeout(() => {
     room.botTomatoTimer = null;
     if (room.phase !== 'arranging') return;
-    const slow = room.players.filter((p) => !p.isBot && !p.locked && p.connected);
+    const slow = inHand(room).filter((p) => !p.isBot && !p.locked && p.connected);
     if (!slow.length) return;
     bots.forEach((bot, i) => {
       const t = setTimeout(() => {
@@ -193,21 +215,70 @@ function resetForNextHand(room) {
     p.assignment = null;
     p.locked = false;
     p.thinking = false;
+    p.ready = false;
+    p.tomatoes = 0;
   }
+}
+
+// ---------------- the ready check ----------------
+
+function clearReadyTimer(room) {
+  if (room.readyTimer) clearTimeout(room.readyTimer);
+  room.readyTimer = null;
+  room.readyDeadline = null;
+}
+
+// Who would be dealt in if the hand started now. A tick from someone who has since dropped
+// off does not count: dealing them in would leave the table waiting on an empty chair.
+function readySeats(room) {
+  return room.players.filter((p) => p.isBot || (p.ready && p.connected));
+}
+
+// Offline long enough to have left. Someone mid-reload is offline too, but only for a moment,
+// and should still get their ten seconds.
+const isGone = (p) => !p.connected && Date.now() - p.offlineSince > READY_MS;
+
+function dealToReadySeats(room) {
+  const seats = new Set(readySeats(room));
+  clearReadyTimer(room);
+  for (const p of room.players) p.sittingOut = !seats.has(p);
+  dealNewHand(room);
+}
+
+// Runs after every tick or untick.
+function updateReadyCheck(room) {
+  const people = room.players.filter((p) => !p.isBot);
+  if (!people.some((p) => p.ready)) {
+    clearReadyTimer(room);
+  } else if (people.every((p) => p.ready || isGone(p)) && readySeats(room).length >= 2) {
+    dealToReadySeats(room);   // nobody left to wait for
+    return;
+  } else if (!room.readyTimer) {
+    room.readyDeadline = Date.now() + READY_MS;
+    room.readyTimer = setTimeout(() => {
+      clearReadyTimer(room);
+      if (rooms.get(room.code) !== room || room.phase !== 'results') return;
+      const seats = readySeats(room);
+      if (seats.length >= 2 && seats.some((p) => !p.isBot)) dealToReadySeats(room);
+      else broadcastState(room);   // one person cannot play alone; the next tick restarts it
+    }, READY_MS);
+    if (room.readyTimer.unref) room.readyTimer.unref();
+  }
+  broadcastState(room);
 }
 
 function dealNewHand(room) {
   resetForNextHand(room);
   room.handNumber += 1;
-  const ids = room.players.map((p) => p.id);
+  const ids = inHand(room).map((p) => p.id);
   const { hands, boards } = G.dealHand(ids);
   room.boards = boards;
   room.phase = 'arranging';
   room.arrangingSince = Date.now();
-  room.tomatoesThrown = {};   // thrower id -> last throw timestamp, for the cooldown
+  room.lastThrow = {};        // thrower id -> last throw timestamp, for the cooldown
   if (room.botTomatoTimer) { clearTimeout(room.botTomatoTimer); room.botTomatoTimer = null; }
   for (const p of room.players) {
-    p.hand = hands[p.id];
+    p.hand = hands[p.id] || null;   // null for anyone sitting this one out
     p.assignment = null;
     p.locked = false;
     // Flagged before the first broadcast so the table sees "thinking" from the moment the
@@ -219,7 +290,7 @@ function dealNewHand(room) {
   // sending hands first made every hand render with the previous hand's number ("Hand #0"
   // on the first deal).
   broadcastState(room);
-  for (const p of room.players) {
+  for (const p of inHand(room)) {
     sendTo(p, 'your_hand', { hand: p.hand, assignment: null });
   }
   scheduleBotTomatoes(room);
@@ -231,7 +302,7 @@ function dealNewHand(room) {
 // it the hand would be scored twice.
 function maybeFinishHand(room) {
   if (room.phase !== 'arranging') return;
-  if (!room.players.every((p) => p.locked)) return;
+  if (!inHand(room).every((p) => p.locked)) return;
   finishHand(room);
 }
 
@@ -264,15 +335,16 @@ function runBots(room) {
 }
 
 function finishHand(room) {
-  const players = room.players.map((p) => ({ id: p.id, name: p.name, assignment: p.assignment }));
+  const seats = inHand(room);
+  const players = seats.map((p) => ({ id: p.id, name: p.name, assignment: p.assignment }));
   const { evals, comparisons, pointsByPlayer, homeruns } = G.computeResults(players, room.boards);
 
-  for (const p of room.players) {
+  for (const p of seats) {
     room.cumulative[p.id] = (room.cumulative[p.id] || 0) + pointsByPlayer[p.id];
   }
 
   const serializedEvals = {};
-  for (const p of room.players) {
+  for (const p of seats) {
     serializedEvals[p.id] = {};
     for (const cat of ['one', 'two', 'four']) {
       serializedEvals[p.id][cat] = evals[p.id][cat].map((e) => ({
@@ -287,7 +359,9 @@ function finishHand(room) {
   for (const p of room.players) p.thinking = false;
   room.lastResults = {
     boards: room.boards,
-    players: room.players.map((p) => ({ id: p.id, name: p.name, hand: p.hand, assignment: p.assignment })),
+    players: seats.map((p) => ({ id: p.id, name: p.name, hand: p.hand, assignment: p.assignment })),
+    // Still on the scoreboard, just without a line for this hand.
+    satOut: room.players.filter((p) => p.sittingOut).map((p) => ({ id: p.id, name: p.name })),
     evals: serializedEvals,
     comparisons,
     pointsThisHand: pointsByPlayer,
@@ -305,6 +379,7 @@ function finishHand(room) {
 function handleDisconnect(room, player) {
   if (!player) return;
   player.connected = false;
+  player.offlineSince = Date.now();
   player.sseRes = null;
   broadcastState(room);
   setTimeout(() => {
@@ -388,6 +463,12 @@ const API_HANDLERS = {
     return { ok: true, code: room.code, playerId: player.id, token: player.token };
   },
 
+  // Lets a client whose stream was refused tell "this table is gone" from a bad connection.
+  '/api/check_seat': (body) => {
+    const { error } = authPlayer(body);
+    return error ? { ok: false, error } : { ok: true };
+  },
+
   '/api/start_game': (body) => {
     const { room, error, player } = authPlayer(body);
     if (error) return { ok: false, error };
@@ -401,6 +482,7 @@ const API_HANDLERS = {
     const { room, error, player } = authPlayer(body);
     if (error) return { ok: false, error };
     if (room.phase !== 'arranging') return { ok: false, error: 'Not in arranging phase.' };
+    if (player.sittingOut) return { ok: false, error: 'You are sitting this hand out.' };
     if (player.locked) return { ok: false, error: 'Already locked.' };
     const err = G.validateAssignment(player.hand, body.assignment);
     if (err) return { ok: false, error: err };
@@ -414,7 +496,7 @@ const API_HANDLERS = {
   // A seat that has been sitting on its hand for TOMATO_AFTER_MS is fair game. Throwing
   // is purely cosmetic — it never touches the hand, the clock or the score — so the only
   // things worth guarding are that the target really is slow and that one player cannot
-  // flood another's screen.
+  // flood another's screen: one at a time, and three in total per hand.
   '/api/throw_tomato': (body) => {
     const { room, error, player } = authPlayer(body);
     if (error) return { ok: false, error };
@@ -422,15 +504,18 @@ const API_HANDLERS = {
     const target = findPlayer(room, body.targetId);
     if (!target) return { ok: false, error: 'No such player.' };
     if (target.id === player.id) return { ok: false, error: 'Throwing one at yourself is just sad.' };
+    if (target.sittingOut) return { ok: false, error: 'They are sitting this one out.' };
     if (target.locked) return { ok: false, error: 'They already locked in.' };
     if (arrangingMs(room) < TOMATO_AFTER_MS) return { ok: false, error: 'Give them a moment.' };
 
-    const last = room.tomatoesThrown[player.id] || 0;
+    if (player.tomatoes >= TOMATOES_PER_ROUND) return { ok: false, error: 'Out of tomatoes until next hand.' };
+    const last = room.lastThrow[player.id] || 0;
     if (Date.now() - last < TOMATO_COOLDOWN_MS) return { ok: false, error: 'Easy — one at a time.' };
-    room.tomatoesThrown[player.id] = Date.now();
+    room.lastThrow[player.id] = Date.now();
+    player.tomatoes += 1;
 
     throwTomato(room, player, target);
-    return { ok: true };
+    return { ok: true, left: TOMATOES_PER_ROUND - player.tomatoes };
   },
 
   // ---- bot seats (host only) ----
@@ -478,7 +563,18 @@ const API_HANDLERS = {
     if (error) return { ok: false, error };
     if (player.id !== room.hostId) return { ok: false, error: 'Only the host can deal the next hand.' };
     if (room.phase !== 'results') return { ok: false, error: 'Not ready for next hand.' };
+    if (usesReadyCheck(room)) return { ok: false, error: 'This table deals when players tick ready.' };
     dealNewHand(room);
+    return { ok: true };
+  },
+
+  '/api/ready': (body) => {
+    const { room, error, player } = authPlayer(body);
+    if (error) return { ok: false, error };
+    if (room.phase !== 'results') return { ok: false, error: 'The hand is still being played.' };
+    if (!usesReadyCheck(room)) return { ok: false, error: 'This table does not use a ready check.' };
+    player.ready = !!body.ready;
+    updateReadyCheck(room);
     return { ok: true };
   }
 };
@@ -510,7 +606,8 @@ function handleStream(req, res, parsedUrl) {
     sendEvent(res, 'your_hand', { hand: player.hand, assignment: player.assignment });
   }
   if (room.phase === 'results' && room.lastResults) {
-    sendEvent(res, 'results', room.lastResults);
+    // Flagged as a snapshot so a reload lands on the result instead of replaying the reveal.
+    sendEvent(res, 'results', { ...room.lastResults, snapshot: true });
   }
 
   const ping = setInterval(() => {
