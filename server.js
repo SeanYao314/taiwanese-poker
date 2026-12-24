@@ -22,6 +22,9 @@ const TOMATOES_PER_ROUND = 3;   // per player, per hand
 // the host's button. The first person to tick the box starts this clock; anyone who has not
 // ticked when it runs out sits out one hand and is asked again after it.
 const READY_MS = Number(process.env.READY_MS) || 10000;
+// The ready option is held back this long after the results land, so the showdown gets
+// watched before anyone can start the clock on it.
+const READY_DELAY_MS = Number(process.env.READY_DELAY_MS) || 10000;
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -85,6 +88,7 @@ function makePlayer({ name, isBot = false }) {
     locked: false,
     thinking: false,
     ready: false,        // ticked "ready" for the next hand (results phase only)
+    autoReady: false,    // always wants the next hand; lasts as long as the seat
     sittingOut: false,   // at the table, but not dealt into the current hand
     tomatoes: 0          // thrown this hand
   };
@@ -114,12 +118,14 @@ function makeRoomCode() {
 function publicPlayer(p) {
   return { id: p.id, name: p.name, connected: p.connected, locked: p.locked,
     isBot: !!p.isBot, thinking: !!p.thinking,
-    ready: !!p.ready, sittingOut: !!p.sittingOut,
+    ready: !!p.ready, autoReady: !!p.autoReady, sittingOut: !!p.sittingOut,
     tomatoesLeft: Math.max(0, TOMATOES_PER_ROUND - p.tomatoes) };
 }
 
 // Everyone who was dealt into the current hand.
 const inHand = (room) => room.players.filter((p) => !p.sittingOut);
+
+const readyOpensAt = (room) => (room.resultsAt || 0) + READY_DELAY_MS;
 
 // "More than two people" means people: one human and three bots have nobody to wait for.
 const usesReadyCheck = (room) => room.players.filter((p) => !p.isBot).length > 2;
@@ -146,6 +152,7 @@ function publicRoomState(room) {
     tomatoAfterMs: TOMATO_AFTER_MS,
     readyCheck: usesReadyCheck(room),
     readyMs: READY_MS,
+    readyOpensInMs: Math.max(0, readyOpensAt(room) - Date.now()),
     // Remaining rather than a timestamp, so a client with a wrong clock still counts down right.
     readyLeftMs: room.readyDeadline ? Math.max(0, room.readyDeadline - Date.now()) : null
   };
@@ -258,6 +265,9 @@ function updateReadyCheck(room) {
     room.readyTimer = setTimeout(() => {
       clearReadyTimer(room);
       if (rooms.get(room.code) !== room || room.phase !== 'results') return;
+      // Auto-ready normally ticks once that player's own showdown has finished. If someone
+      // else's clock beats it, the setting still means what it says.
+      for (const p of people) if (p.autoReady && p.connected) p.ready = true;
       const seats = readySeats(room);
       if (seats.length >= 2 && seats.some((p) => !p.isBot)) dealToReadySeats(room);
       else broadcastState(room);   // one person cannot play alone; the next tick restarts it
@@ -356,6 +366,7 @@ function finishHand(room) {
   }
 
   room.phase = 'results';
+  room.resultsAt = Date.now();
   for (const p of room.players) p.thinking = false;
   room.lastResults = {
     boards: room.boards,
@@ -573,8 +584,19 @@ const API_HANDLERS = {
     if (error) return { ok: false, error };
     if (room.phase !== 'results') return { ok: false, error: 'The hand is still being played.' };
     if (!usesReadyCheck(room)) return { ok: false, error: 'This table does not use a ready check.' };
+    if (Date.now() < readyOpensAt(room)) return { ok: false, error: 'Watch the showdown first.' };
     player.ready = !!body.ready;
+    // Saying "not this one" has to win over a setting that says "always".
+    if (!player.ready) player.autoReady = false;
     updateReadyCheck(room);
+    return { ok: true };
+  },
+
+  '/api/auto_ready': (body) => {
+    const { room, error, player } = authPlayer(body);
+    if (error) return { ok: false, error };
+    player.autoReady = !!body.on;
+    broadcastState(room);
     return { ok: true };
   }
 };

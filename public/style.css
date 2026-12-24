@@ -1906,20 +1906,30 @@ select:focus { border-color: var(--felt-line); }
 
 /* ---------- ready check ---------- */
 .ready-bar {
-  position: sticky;
-  top: 8px;
-  z-index: 5;
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 50;
+  width: calc(100% - 20px);
+  max-width: 900px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  margin: 0 0 16px;
-  padding: 8px 14px;
+  gap: 2px 18px;
+  padding: 6px 16px;
   background: var(--surface-2);
   border: 2px solid var(--line);
   border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
   transition: border-color .2s var(--ease), background-color .2s var(--ease);
+  animation: readyIn .35s var(--ease);
 }
+@keyframes readyIn { from { opacity: 0; transform: translate(-50%, 24px); } }
+/* Held from the start of the results, so the last lines can always scroll clear of the bar. */
+.has-ready-bar { padding-bottom: 80px; }
+.ready-check.auto { font-weight: 600; font-size: .9rem; color: var(--muted); }
+.ready-check.auto input { width: 18px; height: 18px; }
 .ready-bar.urgent { border-color: var(--accent); background: var(--gold-bg); }
 .ready-check {
   display: inline-flex;
@@ -1933,7 +1943,13 @@ select:focus { border-color: var(--felt-line); }
 .ready-text { font-size: .88rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ready-bar.urgent .ready-text { color: var(--gold-ink); font-weight: 700; }
 .ready-seats { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.ready-bar:not(.hidden) ~ #resultsPlayers.focus-layout .results-mine { top: 84px; }
+@media (max-width: 640px) {
+  .ready-bar { bottom: 8px; padding: 4px 14px 10px; }
+  .ready-check.auto { margin-left: auto; }
+  .ready-text { flex: 1 1 100%; }
+  .ready-seats { display: none; }   /* on a phone the bar has to stay small */
+  .has-ready-bar { padding-bottom: 110px; }
+}
 
 .sit-out-note {
   margin: 0;

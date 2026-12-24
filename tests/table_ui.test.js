@@ -8,6 +8,7 @@ const PORT = Number(process.env.PORT_TEST || 3988);
 const ROOT = path.join(__dirname, '..');
 const URL_ = `http://localhost:${PORT}/`;
 const READY = 4000;
+const READY_DELAY = 2500;
 
 let failures = 0;
 function assert(cond, msg) {
@@ -21,7 +22,7 @@ function assert(cond, msg) {
   const { chromium, devices } = playwright;
 
   const server = spawn('node', [path.join(ROOT, 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), READY_MS: String(READY), TOMATO_AFTER_MS: '600', TOMATO_COOLDOWN_MS: '200' },
+    env: { ...process.env, PORT: String(PORT), READY_MS: String(READY), READY_DELAY_MS: String(READY_DELAY), TOMATO_AFTER_MS: '600', TOMATO_COOLDOWN_MS: '200' },
     stdio: 'ignore' });
   process.on('exit', () => { try { server.kill(); } catch (_) {} });
   const browser = await chromium.launch();
@@ -167,7 +168,22 @@ function assert(cond, msg) {
     assert(await a.locator('.seat-tomato').count() === 0, 'and a reload does not refill them');
 
     await lock(a); await lock(c);
+    await a.waitForSelector('#duelStage .duel-felt');
+    assert(await a.isHidden('#readyBar'), 'the showdown starts with no ready option on screen');
+    // the panel's position on the last frame without the bar, and the first with it
+    const jump = a.evaluate(() => new Promise((done) => {
+      const bar = document.getElementById('readyBar');
+      const top = () => document.querySelector('#screen-results .card-panel').getBoundingClientRect().top;
+      let last = top();
+      (function frame() {
+        const now = top();
+        if (!bar.classList.contains('hidden')) return done(Math.abs(now - last));
+        last = now;
+        requestAnimationFrame(frame);
+      })();
+    }));
     for (const q of [a, b, c]) await q.waitForSelector('#readyBar:not(.hidden)');
+    assert(await jump < 1, 'and when it arrives the table does not move');
     assert(await a.isVisible('#btnSkipReveal') && await a.isVisible('#readyBox'), 'you can tick ready while the showdown is still playing');
     await b.click('#btnSkipReveal'); await c.click('#btnSkipReveal'); await a.click('#btnSkipReveal');
     assert(await a.isHidden('#btnNextHand'), 'the host has no deal button at a table of three');
@@ -194,6 +210,30 @@ function assert(cond, msg) {
     await c.waitForSelector('#tray .playing-card');
     assert(await c.isHidden('#sitOutNote') && await c.isVisible('#gameArranger'), 'and tick straight back in for the next hand');
     assert(await a.isHidden('#btnSkipReveal'), 'a hand starting mid-showdown ends the showdown');
+
+    // ---------- auto-ready ----------
+    for (const q of [a, b, c]) await lock(q);
+    await b.waitForSelector('#readyBar:not(.hidden)');
+    await b.check('#autoReadyBox');
+    await b.waitForFunction(() => /when your showdown ends/.test(document.getElementById('readyText').textContent));
+    assert(await b.isVisible('#btnSkipReveal') && !(await b.isChecked('#readyBox')), 'auto-ready lets your showdown finish first');
+    await shot(b, 'auto-ready');
+    await b.click('#btnSkipReveal');
+    await b.waitForFunction(() => document.getElementById('readyBox').checked);
+    assert(true, 'then ticks the box for you');
+    await a.check('#autoReadyBox'); await c.tap('#btnSkipReveal'); await c.tap('#autoReadyBox');
+    await a.click('#btnSkipReveal');
+    for (const q of [a, b, c]) await q.waitForSelector('#tray .playing-card');
+    for (const q of [a, b, c]) await lock(q);
+    for (const q of [a, b, c]) await q.waitForSelector('#btnSkipReveal:not(.hidden)');
+    for (const q of [a, b, c]) await q.click('#btnSkipReveal');
+    const t0 = Date.now();
+    await c.waitForSelector('#tray .playing-card');
+    assert(Date.now() - t0 < READY_DELAY + 1500, 'with everyone on auto, the next hand deals itself as soon as the option opens');
+    await a.reload();
+    for (const q of [a, b, c]) { await q.waitForSelector('#tray .playing-card'); await lock(q); }
+    await a.waitForSelector('#readyBar:not(.hidden)');
+    assert(await a.isChecked('#autoReadyBox'), 'and the setting survives a reload');
 
     // ---------- dark mode ----------
     const theme = (q) => q.evaluate(() => document.documentElement.dataset.theme);

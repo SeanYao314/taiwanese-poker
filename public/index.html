@@ -195,14 +195,6 @@
         </div>
       </div>
 
-      <!-- Three or more people: the next hand starts when they say so, not when the host does.
-           Visible through the whole reveal, so watching slowly never costs you the next hand. -->
-      <div id="readyBar" class="ready-bar hidden">
-        <label class="ready-check"><input type="checkbox" id="readyBox" /> Ready for next hand</label>
-        <span id="readyText" class="ready-text"></span>
-        <span id="readySeats" class="ready-seats"></span>
-      </div>
-
       <!-- The reveal narrates itself here ("Running Board A…", "You vs Alice — duel 1 of
            3"). As a live region that narration reaches a screen reader too, which is
            otherwise told nothing at all while the whole showdown plays out. -->
@@ -228,6 +220,16 @@
         <summary>Full comparison log</summary>
         <div id="comparisonLog"></div>
       </details>
+    </div>
+
+    <!-- Three or more people: the next hand starts when they say so, not when the host does.
+         It arrives part-way through the showdown, so it floats over the page rather than
+         pushing the table down. -->
+    <div id="readyBar" class="ready-bar hidden">
+      <label class="ready-check"><input type="checkbox" id="readyBox" /> Ready for next hand</label>
+      <label class="ready-check auto"><input type="checkbox" id="autoReadyBox" /> Auto-ready</label>
+      <span id="readyText" class="ready-text"></span>
+      <span id="readySeats" class="ready-seats"></span>
     </div>
   </section>
 

@@ -52,7 +52,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 427 assertions across the thirteen suites. The first six have no dependencies at all
+That's 441 assertions across the thirteen suites. The first six have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The seven browser tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -69,8 +69,9 @@ server; if playwright isn't installed they skip themselves rather than failing.
 ### The ready check
 
 With three or more people (bots don't count), everyone gets a **Ready for next hand** box on
-the results page, usable while the showdown is still playing. The first tick starts a
-10-second clock for the others:
+the results page. It appears 10 seconds after the results do, so the showdown gets watched
+first, and floats at the bottom of the screen so the table doesn't move when it arrives. The
+first tick starts a 10-second clock for the others:
 
 - If everyone ticks, the hand starts right away.
 - If the clock runs out, it starts with whoever ticked. The rest sit out that one hand: no
@@ -79,7 +80,15 @@ the results page, usable while the showdown is still playing. The first tick sta
 
 Someone who drops off for a moment still gets the full countdown. Someone offline longer than
 that isn't waited for, and a tick from a player who has since left doesn't get dealt a hand
-nobody will play. The length is `READY_MS` in `server.js`.
+nobody will play.
+
+**Auto-ready** ticks the box for you every hand, once your own showdown has finished. If
+somebody else's clock runs out before that, you are dealt in anyway. It stays on for as long
+as you keep the seat, reloads included; unticking Ready by hand turns it off. It never deals in
+someone who is offline.
+
+Both lengths are in `server.js`: `READY_DELAY_MS` before the option appears, `READY_MS` for the
+countdown.
 
 ### Leaving and coming back
 

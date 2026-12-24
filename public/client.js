@@ -545,6 +545,8 @@
 
   // ---------- ready check ----------
   let readyTick = null;
+  let readyOpenTimer = null;
+  let autoTickedHand = null;   // one automatic tick per hand, so a refusal cannot loop
 
   function readyMsLeft() {
     if (!state.room || state.room.readyLeftMs == null) return null;
@@ -554,11 +556,20 @@
   function renderReadyBar() {
     const room = state.room;
     const on = !!room && room.phase === 'results' && room.readyCheck;
-    el('readyBar').classList.toggle('hidden', !on);
+    const opensIn = on ? room.readyOpensInMs - (Date.now() - state.roomStateAt) : 0;
+    el('readyBar').classList.toggle('hidden', !on || opensIn > 0);
+    el('screen-results').classList.toggle('has-ready-bar', on);
     clearInterval(readyTick);
+    clearTimeout(readyOpenTimer);
     if (!on) return;
+    if (opensIn > 0) {
+      readyOpenTimer = setTimeout(renderReadyBar, opensIn + 20);
+      return;
+    }
     const me = mySeat();
     el('readyBox').checked = !!me && me.ready;
+    el('autoReadyBox').checked = !!me && me.autoReady;
+    autoTick();
 
     const seats = el('readySeats');
     seats.innerHTML = '';
@@ -570,21 +581,23 @@
       name.textContent = p.id === state.playerId ? 'You' : p.name;
       const mark = document.createElement('span');
       mark.className = 'seat-state';
-      mark.textContent = p.ready ? '✓' : p.connected ? '…' : 'offline';
+      mark.textContent = p.ready ? '✓' : !p.connected ? 'offline' : p.autoReady ? 'auto' : '…';
       chip.append(name, mark);
       seats.appendChild(chip);
     });
 
     const paint = () => {
       const left = readyMsLeft();
-      const ready = !!me && me.ready;
+      const ready = !!me && (me.ready || me.autoReady);   // either way, dealt in
       let text = 'Tick when you want the next hand.';
       if (left !== null) {
         const s = Math.ceil(left / 1000);
         text = ready ? `Next hand in ${s}s, or as soon as everyone is ready.`
           : `Next hand in ${s}s. Tick to be dealt in, or sit this one out.`;
-      } else if (ready) {
+      } else if (me && me.ready) {
         text = 'Waiting for one more player.';
+      } else if (ready) {
+        text = 'Ticks itself when your showdown ends.';
       }
       el('readyText').textContent = text;
       el('readyBar').classList.toggle('urgent', left !== null && !ready);
@@ -593,12 +606,31 @@
     if (readyMsLeft() !== null) readyTick = setInterval(paint, 250);
   }
 
-  el('readyBox').addEventListener('change', async (ev) => {
+  async function sendReady(ready) {
     const res = await api('/api/ready', {
-      code: state.code, playerId: state.playerId, token: state.token, ready: ev.target.checked
+      code: state.code, playerId: state.playerId, token: state.token, ready
     });
     // The hand can start in the instant between the tick and the server hearing it.
     if (!res.ok) renderReadyBar();
+  }
+
+  // Auto-ready waits for your own showdown to finish, so it never cuts it short for you.
+  function autoTick() {
+    const room = state.room;
+    const me = mySeat();
+    if (!me || !me.autoReady || me.ready || revealInProgress) return;
+    if (room.phase !== 'results' || !room.readyCheck || el('readyBar').classList.contains('hidden')) return;
+    if (autoTickedHand === room.handNumber) return;
+    autoTickedHand = room.handNumber;
+    sendReady(true);
+  }
+
+  el('readyBox').addEventListener('change', (ev) => sendReady(ev.target.checked));
+  el('autoReadyBox').addEventListener('change', (ev) => {
+    autoTickedHand = null;
+    api('/api/auto_ready', {
+      code: state.code, playerId: state.playerId, token: state.token, on: ev.target.checked
+    });
   });
 
   // ---------- arranging ----------
@@ -1840,6 +1872,7 @@
     }
 
     renderNextHandButton();
+    autoTick();
   }
 
   function fastForwardResults(r, opts = {}) {

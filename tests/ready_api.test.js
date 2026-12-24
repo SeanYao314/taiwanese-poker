@@ -12,6 +12,7 @@ const path = require('path');
 const PORT = Number(process.env.PORT_TEST || 3989);
 const ROOT = path.join(__dirname, '..');
 const READY = 1200;   // the real one is 10s
+const DELAY = 120;    // so is this: how long after the results the option opens
 
 let failures = 0;
 function assert(cond, msg) {
@@ -75,7 +76,7 @@ async function table(names, bots = 0) {
 
 (async () => {
   const server = spawn('node', [path.join(ROOT, 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), READY_MS: String(READY) }, stdio: 'ignore' });
+    env: { ...process.env, PORT: String(PORT), READY_MS: String(READY), READY_DELAY_MS: String(DELAY) }, stdio: 'ignore' });
   process.on('exit', () => { try { server.kill(); } catch (_) {} });
   const open = [];
 
@@ -177,6 +178,39 @@ async function table(names, bots = 0) {
     await a.call('/api/ready', { ready: true });
     await sleep(READY + 250);
     assert(a.state.phase === 'results', 'a tick from an empty chair does not get a hand dealt to it');
+
+    // --- the option is held back while the showdown plays ---
+    c.open();
+    await sleep(150);
+    for (const s of [a, b, c]) await s.call('/api/ready', { ready: true });
+    await sleep(100);
+    for (const s of [a, b, c]) await s.lock();
+    assert(!(await a.call('/api/ready', { ready: true })).ok, 'nobody can tick in the first moments of the results');
+    await sleep(20);
+    assert(a.state.readyOpensInMs > 0 && a.state.readyOpensInMs <= DELAY, 'and every client is told how long until they can');
+    await sleep(DELAY + 30);
+    assert((await a.call('/api/ready', { ready: true })).ok, 'then it opens');
+
+    // --- auto-ready ---
+    await c.call('/api/auto_ready', { on: true });
+    await sleep(60);
+    assert(c.me().autoReady && !c.me().ready && a.state.phase === 'results', 'auto-ready is a standing wish, not an instant tick');
+    await b.call('/api/ready', { ready: true });
+    await sleep(READY + 200);
+    assert(a.state.phase === 'arranging' && !c.me().sittingOut, 'if the clock runs out first, an auto-ready player is dealt in all the same');
+    for (const s of [a, b, c]) await s.lock();
+    await sleep(DELAY + 80);
+    assert(c.me().autoReady, 'it carries over from hand to hand');
+    await c.call('/api/ready', { ready: true });
+    await c.call('/api/ready', { ready: false });
+    await sleep(60);
+    assert(!c.me().autoReady, 'unticking ready by hand switches it off, so "not this one" is respected');
+    await c.call('/api/auto_ready', { on: true });
+    c.close();
+    await a.call('/api/ready', { ready: true });
+    await b.call('/api/ready', { ready: true });
+    await sleep(READY + 250);
+    assert(a.state.phase === 'arranging' && a.state.players.find((p) => p.id === c.id).sittingOut, 'and it does not deal in someone who has left');
 
     // --- seat checks ---
     assert((await a.call('/api/check_seat')).ok, 'a client can ask whether its seat still exists');
