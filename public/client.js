@@ -211,6 +211,55 @@
     return div;
   }
 
+  // ---------- card style ----------
+  // Purely how a card is printed. Every card on every screen comes from cardEl(), so the
+  // style is one attribute on <html> and the rest is CSS; nothing needs re-rendering.
+  // Like the theme, index.html applies the saved choice before first paint.
+  const CARD_STYLE_KEY = 'taiwanese-poker-card-style';
+  const CARD_STYLES = [['classic', 'Classic'], ['solid', 'Solid'], ['large', 'Large']];
+
+  function setCardStyle(style) {
+    document.documentElement.dataset.cards = style;
+    el('cardStyleMenu').querySelectorAll('.card-style-option').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.cards === style));
+    });
+  }
+  function openCardStyleMenu(open) {
+    el('cardStyleMenu').classList.toggle('hidden', !open);
+    el('btnCardStyle').setAttribute('aria-expanded', String(open));
+  }
+  CARD_STYLES.forEach(([style, label]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'card-style-option';
+    btn.dataset.cards = style;   // the preview wears its own style, whatever the page wears
+    const name = document.createElement('span');
+    name.textContent = label;
+    const preview = document.createElement('span');
+    preview.className = 'card-style-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    ['As', 'Kh', 'Qd', 'Jc'].forEach((c) => preview.appendChild(cardEl(c, { size: 'small' })));
+    btn.append(name, preview);
+    // Left open after a choice, so the three can be compared on the real table behind it.
+    btn.addEventListener('click', () => {
+      setCardStyle(style);
+      try { localStorage.setItem(CARD_STYLE_KEY, style); } catch (e) { /* ignore */ }
+    });
+    el('cardStyleMenu').appendChild(btn);
+  });
+  setCardStyle(document.documentElement.dataset.cards);
+  el('btnCardStyle').addEventListener('click', () => {
+    openCardStyleMenu(el('cardStyleMenu').classList.contains('hidden'));
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    if (!ev.target.closest('.card-style')) openCardStyleMenu(false);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || el('cardStyleMenu').classList.contains('hidden')) return;
+    openCardStyleMenu(false);
+    el('btnCardStyle').focus();
+  });
+
   // Three screens arrange a hand — the live game, Practice's Explore, and the drills — and
   // each one draws the same three slots. These two helpers keep them behaving identically.
 

@@ -14,6 +14,9 @@
     try { pick = localStorage.getItem('taiwanese-poker-theme'); } catch (e) {}
     var dark = pick ? pick === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    var cards = null;
+    try { cards = localStorage.getItem('taiwanese-poker-card-style'); } catch (e) {}
+    document.documentElement.dataset.cards = cards === 'solid' || cards === 'large' ? cards : 'classic';
   })();
 </script>
 </head>
@@ -23,6 +26,10 @@
   <div class="brand">🂡 <span class="brand-name">Taiwanese Poker</span></div>
   <div class="topbar-right">
     <button id="btnMenu" class="menu-btn hidden" title="Back to the menu. Your seat is kept.">Menu</button>
+    <div class="card-style">
+      <button id="btnCardStyle" class="sound-toggle" title="Card style" aria-label="Card style" aria-expanded="false" aria-controls="cardStyleMenu">🎴</button>
+      <div id="cardStyleMenu" class="card-style-menu hidden" role="group" aria-label="Card style"></div>
+    </div>
     <button id="btnThemeToggle" class="sound-toggle" aria-label="Dark mode">🌙</button>
     <button id="btnSoundToggle" class="sound-toggle" title="Toggle win sounds" aria-label="Toggle win sounds">🔊</button>
     <div id="roomBadge" class="room-badge hidden"><span class="room-word">Room </span><span id="roomCodeLabel"></span></div>

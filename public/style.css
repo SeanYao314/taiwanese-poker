@@ -476,6 +476,7 @@ select:focus { border-color: var(--felt-line); }
 .share-row { display: flex; gap: 8px; margin-bottom: 18px; }
 .share-row input {
   flex: 1;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
@@ -609,12 +610,72 @@ select:focus { border-color: var(--felt-line); }
   z-index: 1;
 }
 .playing-card.small.selected { transform: none; }
-.playing-card.suit-s { color: var(--suit-spade); }
-.playing-card.suit-h { color: var(--suit-heart); }
-.playing-card.suit-d { color: var(--suit-diamond); }
-.playing-card.suit-c { color: var(--suit-club); }
-.playing-card .suit { font-size: .85em; }
-.playing-card.used-in-best { box-shadow: 0 0 0 2px var(--felt) inset, 0 2px 4px rgba(0,0,0,.15); }
+.playing-card.suit-s { --suit: var(--suit-spade); --fill: #30353d; }
+.playing-card.suit-h { --suit: var(--suit-heart); --fill: #c21f27; }
+.playing-card.suit-d { --suit: var(--suit-diamond); --fill: #1f62c4; }
+.playing-card.suit-c { --suit: var(--suit-club); --fill: #1a7836; }
+.playing-card { color: var(--suit); }
+.playing-card .rank { font-size: var(--rank-size); line-height: var(--rank-line); }
+.playing-card .suit { font-size: var(--suit-size); line-height: var(--rank-line); }
+.playing-card.used-in-best { box-shadow: 0 0 0 2px var(--best-ring) inset, 0 2px 4px rgba(0,0,0,.15); }
+
+/* ---------- card styles ----------
+   Set on <html> for the page and on each option in the picker for its preview. Every style
+   states every variable, so a preview never inherits half of the page's own style. */
+[data-cards] {
+  --rank-size: 1em;
+  --suit-size: .85em;
+  --rank-line: normal;
+  --best-ring: var(--felt);
+}
+/* Large: the rank is what you read first, so it gets most of the card. */
+[data-cards="large"] { --rank-size: 1.75em; --suit-size: 1.05em; --rank-line: 1; }
+/* Solid: the whole card is its suit. The fills are deeper than the printed suit colours so
+   white reads on all four, and spades are slate rather than black to show on a dark page. */
+[data-cards="solid"] { --rank-size: 1.15em; --suit-size: 1em; --rank-line: 1.05; --best-ring: #f2cf5b; }
+:is(html, .card-style-option)[data-cards="solid"] .playing-card {
+  background: var(--fill);
+  border-color: rgba(255, 255, 255, .45);
+  color: #fff;
+}
+.card-style-option:not([data-cards="solid"]) .playing-card.playing-card {
+  background: var(--card-face);
+  border-color: var(--card-edge);
+  color: var(--suit);
+}
+
+.card-style { position: relative; }
+.card-style-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+.card-style-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 8px 10px 8px 14px;
+  background: transparent;
+  border: 2px solid transparent;
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.card-style-option:hover { background: var(--surface-2); }
+.card-style-option[aria-pressed="true"] { border-color: var(--felt-line); background: var(--win-bg); }
+.card-style-preview { display: flex; gap: 4px; }
+.card-style-preview .playing-card.small { width: 36px; height: 52px; cursor: pointer; }
 
 .actions { display: flex; gap: 10px; }
 .actions .secondary { flex: 0 0 auto; }
@@ -1682,6 +1743,7 @@ select:focus { border-color: var(--felt-line); }
   .duel-felt { min-height: 545px; }
   .duel-group-cards { min-height: 62px; }
   .flip { width: 32px; height: 45px; }
+  [data-cards="large"] .flip .playing-card { font-size: .95rem; }
   .duel-board-cards .playing-card.small { width: 30px; height: 43px; font-size: .72rem; }
   .duel-board-cards { min-height: 46px; gap: 3px; }
   /* Board A over Board B rather than side by side — each stays a readable run of five. */
@@ -1879,7 +1941,10 @@ select:focus { border-color: var(--felt-line); }
 /* Stacked, the three hands pushed your own cards off the bottom of a phone. The 1 and 2
    card hands fit side by side, which brings hands, cards and Lock onto one screen. */
 @media (max-width: 640px) {
-  .topbar { padding: 12px 16px; }
+  .topbar { padding: 12px 16px; position: relative; }
+  /* hung from the header rather than its button, which would push it off the left edge */
+  .card-style { position: static; }
+  .card-style-menu { top: calc(100% - 4px); right: 10px; }
   .topbar-right { gap: 8px; }
   .brand { font-size: 1.05rem; white-space: nowrap; }
   .room-word { display: none; }
@@ -1898,6 +1963,9 @@ select:focus { border-color: var(--felt-line); }
 }
 @media (max-width: 360px) {
   .slots .playing-card, .slots .card-ghost { width: 46px; height: 66px; }
+  .topbar-right { gap: 5px; }
+  .tray .playing-card { width: 56px; }
+  .tab-btn { --seg-pad-x: 6px; --seg-size: .85rem; }
 }
 /* The game's name gives way before the controls do. */
 @media (max-width: 420px) {

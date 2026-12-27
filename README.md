@@ -52,7 +52,7 @@ node tests/precision_ui.test.js   # EV precision presets + delta-table equivalen
 node tests/lobby_bots_ui.test.js  # drives the lobby bot controls in Chromium (needs playwright)
 ```
 
-That's 441 assertions across the thirteen suites. The first six have no dependencies at all
+That's 458 assertions across the thirteen suites. The first six have no dependencies at all
 (`bots_api.test.js` starts its own server and plays a full hand against bots over real HTTP).
 The seven browser tests need `playwright` with a Chromium available and also start/stop their own
 server; if playwright isn't installed they skip themselves rather than failing.
@@ -823,6 +823,21 @@ whole theme is one `:root[data-theme="dark"]` block of token values, set before 
 a dark page never flashes white. Playing cards keep a pale face, because all four suit colours
 have to read on it. `tests/table_ui.test.js` checks the contrast of every piece of text on
 every screen in the dark.
+
+### Card styles
+
+The 🎴 button in the header offers three, previewed side by side. It is a personal setting,
+kept in the browser, so everyone at a table can use their own.
+
+| style | |
+|---|---|
+| **Classic** | pale card, suit-coloured rank and symbol |
+| **Solid** | the whole card filled with its suit colour and printed in white, so suits read at a glance |
+| **Large** | pale card, with a rank nearly twice the size |
+
+A style is one attribute on `<html>` and a handful of CSS variables (`[data-cards]` in
+`public/style.css`), so it applies to every card on every screen at once. To add another, give
+it a `[data-cards="…"]` block and a line in `CARD_STYLES` in `public/client.js`.
 
 ### On a phone
 

@@ -121,7 +121,7 @@ function assert(cond, msg) {
     while (await m.locator('#tray .playing-card').count()) await m.locator('#tray .playing-card').first().tap();
     assert(await placed(m, GAME) === '1/2/4' && await m.isEnabled('#btnLock'), 'then the rest fill what is left, seven taps for seven cards');
     assert(Math.abs(await trayTop() - top0) < 1, 'and your cards stay put on the screen while you do it');
-    assert(await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the side of the phone');
+    assert(await m.evaluate(() => document.documentElement.scrollWidth <= screen.width), 'nothing runs off the side of the phone');
     const box = await m.evaluate(() => { const r = document.getElementById('tray').getBoundingClientRect(); return r.bottom + scrollY; });
     assert(box <= 760, `the hands and your cards fit one phone screen (${Math.round(box)}px)`);
 
@@ -268,7 +268,72 @@ function assert(cond, msg) {
       await shot(q, 'dark-' + name);
     };
     await clean(d, 'game');
-    const face = await d.evaluate(() => getComputedStyle(document.querySelector('.playing-card')).backgroundColor);
+    // ---------- card styles ----------
+    const cardLook = (q, sel = '#tray .playing-card') => q.evaluate((x) => [...document.querySelectorAll(x)].map((n) => {
+      const cs = getComputedStyle(n), box = n.getBoundingClientRect(), r = n.querySelector('.rank').getBoundingClientRect(), u = n.querySelector('.suit').getBoundingClientRect();
+      return { bg: cs.backgroundColor, ink: cs.color, suit: n.dataset.card[1], w: box.width, h: box.height,
+        rank: parseFloat(getComputedStyle(n.querySelector('.rank')).fontSize),
+        fits: r.top >= box.top && u.bottom <= box.bottom + 1 && r.left >= box.left && r.right <= box.right };
+    }), sel);
+    const classic = await cardLook(d);
+    await d.click('#btnCardStyle');
+    assert(await d.locator('.card-style-option').count() === 3, 'there are three card styles to pick from');
+    const previews = await Promise.all(['classic', 'solid', 'large'].map((n) => cardLook(d, `.card-style-option[data-cards="${n}"] .playing-card`)));
+    assert(new Set(previews[1].map((c) => c.bg)).size === 4 && new Set(previews[0].map((c) => c.bg)).size === 1 && previews[2][0].rank > previews[0][0].rank * 1.4,
+      'each shown in its own style before you choose');
+    await shot(d, 'styles-menu');
+    await d.click('.card-style-option[data-cards="solid"]');
+    const solid = await cardLook(d);
+    assert(solid.every((c) => c.ink === 'rgb(255, 255, 255)') && new Set(solid.map((c) => c.bg)).size === new Set(solid.map((c) => c.suit)).size,
+      'solid fills the whole card with its suit colour, printed in white');
+    await clean(d, 'solid');
+    const stillClassic = await cardLook(d, '.card-style-option[data-cards="classic"] .playing-card');
+    assert(new Set(stillClassic.map((c) => c.bg)).size === 1 && stillClassic[1].ink !== 'rgb(255, 255, 255)', 'and the other previews keep their own look');
+    await d.click('.card-style-option[data-cards="large"]');
+    const large = await cardLook(d);
+    assert(large[0].rank > classic[0].rank * 1.4 && large[0].w === classic[0].w && large[0].h === classic[0].h,
+      'large prints a much bigger rank on the same size of card');
+    assert(large.every((c) => c.fits), 'without spilling off it');
+    await clean(d, 'large');
+    await d.keyboard.press('Escape');
+    assert(await d.isHidden('#cardStyleMenu'), 'Escape closes the picker');
+    await d.reload();
+    await d.waitForSelector('#tray .playing-card');
+    assert((await cardLook(d))[0].rank === large[0].rank, 'the choice survives a reload');
+    // the smallest cards in the game are the showdown's, on a phone
+    for (const style of ['classic', 'solid', 'large']) {
+      const small = await m.evaluate((x) => {
+        document.documentElement.dataset.cards = x;
+        const box = document.createElement('div');
+        box.id = 'probe';
+        box.innerHTML = '<div class="flip is-up"><div class="flip-inner"><div class="flip-face flip-front"><div class="playing-card suit-h" data-card="Qh"><span class="rank">Q</span><span class="suit">♥</span></div></div></div></div>'
+          + '<div class="duel-board-cards"><div class="playing-card small suit-h" data-card="Qh"><span class="rank">Q</span><span class="suit">♥</span></div></div>';
+        document.body.appendChild(box);
+        return true;
+      }, style) && await cardLook(m, '#probe .playing-card');
+      assert(small.length === 2 && small.every((c) => c.fits), `${style} still fits the smallest cards in the game`);
+      await m.evaluate(() => document.getElementById('probe').remove());
+    }
+    const narrow = await player({ ...devices['iPhone SE'] });   // 320px, the narrowest phone worth worrying about
+    await narrow.goto(URL_);
+    assert(await narrow.evaluate(() => document.documentElement.scrollWidth <= screen.width), 'the front page fits the narrowest phone');
+    await create(narrow, 'Na', 1);
+    await narrow.tap('#btnCardStyle');
+    const edges = await narrow.evaluate(() => {
+      const r = document.getElementById('cardStyleMenu').getBoundingClientRect();
+      return { left: r.left, right: screen.width - r.right, wide: document.documentElement.scrollWidth - screen.width, w: screen.width };
+    });
+    assert(edges.left >= 0 && edges.right >= 0 && edges.wide <= 0, `the header and the picker fit a ${edges.w}px phone`);
+    await start(narrow);
+    await narrow.tap('#btnCardStyle');
+    await shot(narrow, 'styles-narrow');
+    assert(await narrow.evaluate(() => document.documentElement.scrollWidth <= screen.width), 'at the table too, with the room code showing');
+    await d.click('#btnCardStyle');
+    await d.click('.card-style-option[data-cards="classic"]');
+    await d.click('#handNumber');
+    assert(await d.isHidden('#cardStyleMenu'), 'clicking away closes the picker too');
+
+    const face = await d.evaluate(() => getComputedStyle(document.querySelector('#tray .playing-card')).backgroundColor);
     assert(/\(2[34]\d, 2[34]\d, 2[34]\d\)/.test(face), 'playing cards keep a pale face, so all four suit colours still read');
     await lock(d);
     await d.waitForSelector('#btnSkipReveal:not(.hidden)');
